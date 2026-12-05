@@ -147,11 +147,18 @@ step "Launching"
 open "$dest/CTX.app"
 echo "Installed $dest/CTX.app. It registers the ctx server and offers the command-line tools on first run."
 
-# 7. Claude Code keeps a copy of ctx's plugin per version, so a changed plugin only reaches new
-#    sessions after a reinstall (which `ctx install hooks` does).
-if grep -q '"ctx@ctx"' "$HOME/.claude/plugins/installed_plugins.json" 2> /dev/null; then
-    step "Reinstalling ctx's Claude Code plugin"
-    ctx_bin=$dest/CTX.app/Contents/Resources/bin/ctx
+# 7. Claude Code and Antigravity keep their own copy of ctx's plugin, naming the ctx that installed
+#    it, so a changed plugin (or a ctx in a new place) only reaches new sessions after a reinstall
+#    (which `ctx install hooks` does). pi reads ctx's staged copy, which ctx refreshes itself.
+ctx_bin=$dest/CTX.app/Contents/Resources/bin/ctx
+reinstall() {
+    step "Reinstalling ctx's $1 plugin"
     for _ in $(seq 100); do "$ctx_bin" status > /dev/null 2>&1 && break; sleep 0.1; done
-    "$ctx_bin" install hooks for claude < /dev/null
+    "$ctx_bin" install hooks for "$2" < /dev/null
+}
+if grep -q '"ctx@ctx"' "$HOME/.claude/plugins/installed_plugins.json" 2> /dev/null; then
+    reinstall "Claude Code" claude
+fi
+if [ -f "$HOME/.gemini/config/plugins/ctx/hooks.json" ] && command -v agy > /dev/null; then
+    reinstall Antigravity antigravity
 fi
