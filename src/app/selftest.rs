@@ -430,6 +430,41 @@ pub fn start() {
             "the Overview opens",
         );
         app.close_panel(r.window);
+        // A child tab (a session's terminal, a subagent) for the tree check below.
+        if let Some(ctx) = plat::install::ctx_program() {
+            let _ = std::process::Command::new(&ctx)
+                .args(["open", "tab", "under", "tab", &r.tab.to_string(), "named", "Selftest child"])
+                .output();
+        }
+    }));
+    steps.push_back(Box::new(|app, r| {
+        let child =
+            app.list.windows.iter().flat_map(|w| w.tabs.iter()).find(|t| t.name.as_deref() == Some("Selftest child"));
+        r.check(child.is_some_and(|c| c.parent == Some(r.tab)), "a tab opened under another has it as its parent");
+        let child = child.map(|c| c.number);
+        app.toggle_panel(r.window, Kind::Overview);
+        // The child's card sits right of its parent's, in the Overview's tab column.
+        let card_x = |app: &mut App, t: u64| {
+            let area = app.panel_area(r.window)?;
+            app.with_panel_ctx(r.window, |p, ctx| {
+                super::panels::layout(p, area, ctx)
+                    .iter()
+                    .find(|i| i.hit == Some(super::panels::PanelHit::Card(t)))
+                    .map(|i| i.rect.x)
+            })
+            .flatten()
+        };
+        let (px, cx) = (card_x(app, r.tab), child.and_then(|c| card_x(app, c)));
+        r.check(
+            matches!((px, cx), (Some(p), Some(c)) if c > p),
+            "the Overview draws a child tab under its parent, indented",
+        );
+        keep_frame(app, r.window, "overview-tree");
+        app.close_panel(r.window);
+        if let (Some(ctx), Some(c)) = (plat::install::ctx_program(), child) {
+            let _ =
+                std::process::Command::new(&ctx).args(["close", "tab", &c.to_string(), "without", "asking"]).output();
+        }
         // Drag a tab out of the window: it gets a window of its own.
         r.count = app.list.windows.len();
         let first = app.wins.get(&r.window).and_then(|w| w.bar.tabs.first().copied());
