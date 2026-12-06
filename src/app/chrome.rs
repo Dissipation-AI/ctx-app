@@ -317,6 +317,7 @@ pub fn draw_bar<C: Canvas>(c: &mut C, f: &BarFrame, fonts: &ChromeFonts, col: &C
     let strip = px(f.layout.strip, s);
     c.clip(Some((strip.x, 0.0, strip.w, bar.h)));
     // Unselected tabs first, so the selected one's curves sit on top.
+    let mut refused = None;
     let order: Vec<usize> = (0..f.items.len())
         .filter(|i| !f.items[*i].selected)
         .chain((0..f.items.len()).filter(|i| f.items[*i].selected))
@@ -337,7 +338,7 @@ pub fn draw_bar<C: Canvas>(c: &mut C, f: &BarFrame, fonts: &ChromeFonts, col: &C
                 .unwrap_or(col.bar)
         };
         let feet = (beside(i.checked_sub(1)), beside(Some(i + 1)));
-        draw_tab(
+        let why = draw_tab(
             c,
             item,
             px(r, s),
@@ -352,6 +353,9 @@ pub fn draw_bar<C: Canvas>(c: &mut C, f: &BarFrame, fonts: &ChromeFonts, col: &C
             f.always_close,
             f.caret_on,
         );
+        if let (Some(at), Some((_, Some(e)))) = (why, &item.rename) {
+            refused = Some((at, e.clone()));
+        }
         // A thin separator between plain unselected neighbours.
         let next = f.items.get(i + 1);
         let plain = |n: &TabItem, j: usize| !n.selected && unselected_fill(n, hovered(j), col).is_none();
@@ -360,6 +364,14 @@ pub fn draw_bar<C: Canvas>(c: &mut C, f: &BarFrame, fonts: &ChromeFonts, col: &C
             let inset = if f.layout.one_line { 7.0 } else { 9.0 };
             c.fill(col.line, 0.7, x - 0.5 * s, (r.y + inset) * s, s.max(1.0), (r.h - 2.0 * inset) * s);
         }
+    }
+    // Why a new name was refused, next to the name being edited: over the tabs to its right
+    // when it's wider than its own tab, cut only at the end of the strip.
+    if let Some(((ex, ey, under), e)) = refused {
+        let end = strip.x + strip.w - 4.0 * s;
+        let tw = fonts.small.measure(&e).min(end - ex);
+        c.fill(under, 1.0, ex - 4.0 * s, ey - 1.0 * s, tw + 8.0 * s, fonts.small.height() + 2.0 * s);
+        c.text(&fonts.small, &e, ex, ey, end - ex, col.waiting, Trunc::Tail);
     }
     c.clip(None);
     if f.loading && f.items.is_empty() {
@@ -472,7 +484,7 @@ fn draw_tab<C: Canvas>(
     one_line: bool,
     always_close: bool,
     caret_on: bool,
-) {
+) -> Option<(f64, f64, Rgb)> {
     let rad = 8.0 * s;
     let (x, w) = if item.selected { (r.x, r.w) } else { (r.x + 1.0 * s, r.w - 2.0 * s) };
     let top = r.y + if item.selected { 0.0 } else { 2.0 * s };
@@ -557,17 +569,19 @@ fn draw_tab<C: Canvas>(
         // on one line, in place of the folder).
         let fr = Rect::new(left - 6.0 * s, ty - 3.0 * s, (x + w - 6.0 * s) - (left - 6.0 * s), lh + 6.0 * s);
         ui::draw_field(c, field, fr, lf, col, true, s, caret_on);
-        if !one_line {
-            match error {
-                Some(e) => {
-                    c.text(&fonts.small, e, left, line2 + 2.0 * s, x + w - 10.0 * s - left, col.waiting, Trunc::Tail);
-                }
-                None => {
-                    draw_details(c, item, &item.path, &fonts.small, left, line2 + 2.0 * s, x + w - 10.0 * s, col, s)
-                }
-            }
+        // `draw_bar` draws the reason after every tab, so one wider than this tab isn't cut: under
+        // the field, or on one line just right of the tab.
+        if error.is_some() {
+            return Some(if one_line {
+                (x + w + 8.0 * s, ty + lf.ascent() - fonts.small.ascent(), col.bar)
+            } else {
+                (left, line2 + 2.0 * s, under)
+            });
         }
-        return;
+        if !one_line {
+            draw_details(c, item, &item.path, &fonts.small, left, line2 + 2.0 * s, x + w - 10.0 * s, col, s)
+        }
+        return None;
     }
     if one_line {
         // "name — folder", in the two-line fonts: the name large (bold when selected) and whole
@@ -594,6 +608,7 @@ fn draw_tab<C: Canvas>(
         draw_label(c, item, lf, lfi, left, ty, avail, strong);
         draw_details(c, item, &item.path, &fonts.small, left, line2, x + w - 10.0 * s, col, s);
     }
+    None
 }
 
 /// A tab's label, its host part (`[swirles]`) in italics. Returns the width drawn.
