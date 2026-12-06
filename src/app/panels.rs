@@ -334,6 +334,8 @@ fn process_rows(ctx: &Ctx, tab: u64) -> usize {
 }
 
 const PROC_H: f64 = 30.0;
+/// How far a child tab's card sits right of its parent's in the Overview.
+const TREE_INDENT: f64 = 22.0;
 
 fn fill(items: &mut Vec<Item>, r: Rect, c: Rgb, radius: f64) {
     items.push(Item { rect: r, op: Op::Fill { c, a: 1.0, radius }, hit: None });
@@ -1040,22 +1042,33 @@ fn overview(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
         text(items, Rect::new(wr.x + 12.0, wr.y + 25.0, ww - 24.0, 16.0), Font::Small, sub, col.dim);
         hit(items, wr, PanelHit::Window(w.number));
         let mut ty = y;
+        // Each card drawn so far (by tab number): where it is and how deep in the tab tree.
+        let mut drawn: HashMap<u64, (Rect, usize)> = HashMap::new();
         for (ti, t) in tabs.iter().enumerate() {
             let slot = heights[ti];
-            // Elbow from the window card to the tab card.
-            let (x0, y0) = (wr.x + ww, wr.y + card_h / 2.0);
-            let (x1, y1) = (tx, ty + card_h / 2.0);
-            let mx = (x0 + x1) / 2.0;
-            items.push(Item {
-                rect: body,
-                op: Op::Stroke {
-                    path: vec![PathOp::Move(x0, y0), PathOp::Line(mx, y0), PathOp::Line(mx, y1), PathOp::Line(x1, y1)],
-                    w: 1.2,
-                    c: line,
-                },
-                hit: None,
-            });
-            let tr = Rect::new(tx, ty, tw, card_h);
+            // A child tab (a session's terminal, a subagent) hangs under its parent's card, indented;
+            // a top-level tab joins the window card.
+            let parent = t.parent.and_then(|n| drawn.get(&n).copied());
+            let depth = parent.map_or(0, |(_, d)| d + 1);
+            let indent = (depth as f64 * TREE_INDENT).min(tw * 0.4);
+            let (cx, cw) = (tx + indent, tw - indent);
+            let path = match parent {
+                Some((pr, _)) => {
+                    let vx = pr.x + 10.0;
+                    let y1 = ty + card_h / 2.0;
+                    vec![PathOp::Move(vx, pr.y + pr.h), PathOp::Line(vx, y1), PathOp::Line(cx, y1)]
+                }
+                None => {
+                    let (x0, y0) = (wr.x + ww, wr.y + card_h / 2.0);
+                    let (x1, y1) = (cx, ty + card_h / 2.0);
+                    let mx = (x0 + tx) / 2.0;
+                    vec![PathOp::Move(x0, y0), PathOp::Line(mx, y0), PathOp::Line(mx, y1), PathOp::Line(x1, y1)]
+                }
+            };
+            items.push(Item { rect: body, op: Op::Stroke { path, w: 1.2, c: line }, hit: None });
+            let tr = Rect::new(cx, ty, cw, card_h);
+            drawn.insert(t.number, (tr, depth));
+            let tw = cw;
             let ghost = dragging == Some(t.number);
             let bg = (ctx.tab_bg)(t.number);
             let hover = p.hover == Some(PanelHit::Card(t.number));

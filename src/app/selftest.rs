@@ -29,10 +29,18 @@ pub struct Report {
     pub secure_elsewhere: bool,
     /// With `CTX_APP_SELFTEST_AGENT`: the tab switched to that agent, and its place in its window.
     pub switched: Option<(u64, usize)>,
+    /// With `CTX_APP_SHOTS`: screenshots taken so far, and the checks the last one covered up to.
+    pub shots: usize,
+    pub checks_shot: usize,
+    /// Every check, in the order it was made.
+    pub order: Vec<String>,
+    /// What `CTX_APP_COUNTS` lines are part of: "test", or "ladder" for the memory ladder.
+    pub phase: &'static str,
 }
 
 impl Report {
     fn check(&mut self, ok: bool, what: &str) {
+        self.order.push(what.to_string());
         if ok {
             self.passed.push(what.to_string());
         } else {
@@ -44,14 +52,63 @@ impl Report {
 /// Run the steps one after another, `gap` ms apart (time for the server to answer).
 fn run(mut steps: VecDeque<Step>, report: Report) {
     let Some(step) = steps.pop_front() else {
-        finish(report);
+        later(move |app| {
+            let mut report = report;
+            shoot(app, &mut report);
+            finish(report);
+        });
         return;
     };
     later(move |app| {
         let mut report = report;
+        shoot(app, &mut report);
+        count(app, report.phase);
         step(app, &mut report);
         plat::after(700, Box::new(move || run(steps, report)));
     });
+}
+
+/// With `CTX_APP_SHOTS=<folder>` (and `CTX_APP_DUMP`, which the frames are copied from): once a
+/// step has settled, every window as `<NN>-w<window>.png`, with `<NN>-w<window>.json` holding the
+/// checks that step made and the app's own view of the screen. So a person or a model can look at
+/// every state the test reaches.
+fn shoot(app: &mut App, r: &mut Report) {
+    let (Some(dir), Some(dump)) = (std::env::var_os("CTX_APP_SHOTS"), std::env::var_os("CTX_APP_DUMP")) else {
+        return;
+    };
+    let (dir, dump) = (std::path::PathBuf::from(dir), std::path::PathBuf::from(dump));
+    let checks: Vec<String> = r.order[r.checks_shot..].to_vec();
+    r.checks_shot = r.order.len();
+    let failed: Vec<&String> = checks.iter().filter(|c| r.failed.contains(c)).collect();
+    let wins: Vec<u64> = app.wins.keys().copied().filter(|w| *w != super::PLACEHOLDER).collect();
+    for w in wins {
+        if let Some(win) = app.wins.get_mut(&w) {
+            win.dirty = Some(super::Dirty::All);
+        }
+        app.redraw_dirty();
+        let name = format!("{:02}-w{w}", r.shots);
+        if std::fs::copy(dump.join(format!("window-{w}.png")), dir.join(format!("{name}.png"))).is_err() {
+            continue;
+        }
+        let meta = serde_json::json!({
+            "step": r.shots, "window": w, "checks": checks, "failed": failed, "inspect": app.inspect(),
+        });
+        let _ = std::fs::write(dir.join(format!("{name}.json")), serde_json::to_vec_pretty(&meta).unwrap_or_default());
+    }
+    r.shots += 1;
+}
+
+/// With `CTX_APP_COUNTS=<file>`: a line per step, `<unix ms> <windows> <tabs> <phase>`, so a
+/// memory sampler outside the app can tell how much each window and tab costs.
+fn count(app: &App, phase: &str) {
+    let Some(path) = std::env::var_os("CTX_APP_COUNTS") else { return };
+    let windows = app.list.windows.len();
+    let tabs: usize = app.list.windows.iter().map(|w| w.tabs.len()).sum();
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{ms} {windows} {tabs} {}", if phase.is_empty() { "test" } else { phase });
+    }
 }
 
 fn finish(report: Report) {
@@ -430,6 +487,41 @@ pub fn start() {
             "the Overview opens",
         );
         app.close_panel(r.window);
+        // A child tab (a session's terminal, a subagent) for the tree check below.
+        if let Some(ctx) = plat::install::ctx_program() {
+            let _ = std::process::Command::new(&ctx)
+                .args(["open", "tab", "under", "tab", &r.tab.to_string(), "named", "Selftest child"])
+                .output();
+        }
+    }));
+    steps.push_back(Box::new(|app, r| {
+        let child =
+            app.list.windows.iter().flat_map(|w| w.tabs.iter()).find(|t| t.name.as_deref() == Some("Selftest child"));
+        r.check(child.is_some_and(|c| c.parent == Some(r.tab)), "a tab opened under another has it as its parent");
+        let child = child.map(|c| c.number);
+        app.toggle_panel(r.window, Kind::Overview);
+        // The child's card sits right of its parent's, in the Overview's tab column.
+        let card_x = |app: &mut App, t: u64| {
+            let area = app.panel_area(r.window)?;
+            app.with_panel_ctx(r.window, |p, ctx| {
+                super::panels::layout(p, area, ctx)
+                    .iter()
+                    .find(|i| i.hit == Some(super::panels::PanelHit::Card(t)))
+                    .map(|i| i.rect.x)
+            })
+            .flatten()
+        };
+        let (px, cx) = (card_x(app, r.tab), child.and_then(|c| card_x(app, c)));
+        r.check(
+            matches!((px, cx), (Some(p), Some(c)) if c > p),
+            "the Overview draws a child tab under its parent, indented",
+        );
+        keep_frame(app, r.window, "overview-tree");
+        app.close_panel(r.window);
+        if let (Some(ctx), Some(c)) = (plat::install::ctx_program(), child) {
+            let _ =
+                std::process::Command::new(&ctx).args(["close", "tab", &c.to_string(), "without", "asking"]).output();
+        }
         // Drag a tab out of the window: it gets a window of its own.
         r.count = app.list.windows.len();
         let first = app.wins.get(&r.window).and_then(|w| w.bar.tabs.first().copied());
@@ -499,6 +591,10 @@ pub fn start() {
         }
         let before = app.views.get(&r.tab).map(|v| v.pos);
         let rows = app.views.get(&r.tab).map(|v| v.drawn.len()).unwrap_or(0);
+        if rows < 6 {
+            r.check(false, &format!("scrolled back, the tab shows its rows ({rows} drawn)"));
+            return;
+        }
         let mid = rows / 2;
         let mut steady = matches!(before, Some(ViewPos::At { .. }));
         let mut seen = Vec::new();
@@ -858,6 +954,41 @@ pub fn start() {
         let after = bar(app).unwrap();
         r.check(fits(&after, first) && !fits(&after, last), "with the last tab selected, the bar scrolls to the first");
     }));
+    // The memory ladder (only with CTX_APP_COUNTS, when something outside measures memory): busy
+    // tabs one at a time, then busy windows, each left to settle, so memory can be read against
+    // the number of tabs and windows. Busy: 30,000 lines of scrollback, then a line every 0.1 s.
+    if std::env::var_os("CTX_APP_COUNTS").is_some() {
+        const BUSY: &str = "seq 1 30000; while :; do date; sleep 0.1; done";
+        fn ctx(args: &[&str]) {
+            if let Some(ctx) = plat::install::ctx_program() {
+                let _ = std::process::Command::new(&ctx).args(args).output();
+            }
+        }
+        steps.push_back(Box::new(|_, r| r.phase = "ladder"));
+        for i in 0..10 {
+            steps.push_back(Box::new(move |_, r| {
+                let name = format!("Busy {i}");
+                ctx(&["open", "tab", "in", "window", &r.window.to_string(), "named", &name]);
+                ctx(&["run", "in", &name, BUSY, "without", "waiting"]);
+            }));
+            steps.push_back(Box::new(|_, _| {}));
+        }
+        for i in 0..3 {
+            steps.push_back(Box::new(move |_, _| ctx(&["open", "window", "named", &format!("Busy window {i}")])));
+            steps.push_back(Box::new(move |app, _| {
+                let w = app.list.windows.iter().find(|w| w.name.as_deref() == Some(&format!("Busy window {i}")));
+                if let Some(t) = w.and_then(|w| w.tabs.first()) {
+                    ctx(&["run", "in", &t.number.to_string(), BUSY, "without", "waiting"]);
+                }
+            }));
+            steps.push_back(Box::new(|_, _| {}));
+        }
+        steps.push_back(Box::new(|app, r| {
+            let tabs: usize = app.list.windows.iter().map(|w| w.tabs.len()).sum();
+            r.check(tabs >= 10, &format!("the memory ladder opened its tabs and windows ({tabs} tabs)"));
+            r.phase = "test";
+        }));
+    }
     // With CTX_APP_SELFTEST_AGENT=<one of your agents>: choosing it from the switch menu really
     // switches the tab (an agent's tab opens in its place and the idle tab closes). Opt-in, as
     // it needs a real agent account and ctx's helper.

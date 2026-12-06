@@ -1345,6 +1345,7 @@ impl App {
             name: None,
             agent: Some(agent.clone()),
             like: None,
+            under: None,
         };
         self.request(&format!("ctx switch to agent \"{agent}\""), r, move |app, r| match r {
             Response::Ok(Output::Opened(o)) => {
@@ -1372,6 +1373,7 @@ impl App {
             name: None,
             agent: Some(agent),
             like: None,
+            under: None,
         };
         self.request(&sentence.clone(), r, move |app, r| match r {
             Response::Ok(Output::Opened(o)) => {
@@ -1411,7 +1413,14 @@ impl App {
     /// prompt once its shell is ready (the + menu's starters).
     pub fn new_tab_with(&mut self, w: u64, folder: Option<String>, command: Option<String>) {
         let folder = folder.or_else(|| self.focused_tab(w).and_then(|t| self.tab_info(t)).map(|t| t.folder.clone()));
-        let r = Request::OpenTab { window: Some(WindowRef::Number(w)), folder, name: None, agent: None, like: None };
+        let r = Request::OpenTab {
+            window: Some(WindowRef::Number(w)),
+            folder,
+            name: None,
+            agent: None,
+            like: None,
+            under: None,
+        };
         self.request("ctx open tab", r, move |app, r| match r {
             Response::Ok(Output::Opened(o)) => {
                 if let Some(t) = o.tab {
@@ -2023,6 +2032,7 @@ mod tests {
             remote_host: None,
             remote_command: None,
             remote_name: None,
+            parent: None,
         }
     }
 
