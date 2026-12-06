@@ -29,10 +29,16 @@ pub struct Report {
     pub secure_elsewhere: bool,
     /// With `CTX_APP_SELFTEST_AGENT`: the tab switched to that agent, and its place in its window.
     pub switched: Option<(u64, usize)>,
+    /// With `CTX_APP_SHOTS`: screenshots taken so far, and the checks the last one covered up to.
+    pub shots: usize,
+    pub checks_shot: usize,
+    /// Every check, in the order it was made.
+    pub order: Vec<String>,
 }
 
 impl Report {
     fn check(&mut self, ok: bool, what: &str) {
+        self.order.push(what.to_string());
         if ok {
             self.passed.push(what.to_string());
         } else {
@@ -44,14 +50,49 @@ impl Report {
 /// Run the steps one after another, `gap` ms apart (time for the server to answer).
 fn run(mut steps: VecDeque<Step>, report: Report) {
     let Some(step) = steps.pop_front() else {
-        finish(report);
+        later(move |app| {
+            let mut report = report;
+            shoot(app, &mut report);
+            finish(report);
+        });
         return;
     };
     later(move |app| {
         let mut report = report;
+        shoot(app, &mut report);
         step(app, &mut report);
         plat::after(700, Box::new(move || run(steps, report)));
     });
+}
+
+/// With `CTX_APP_SHOTS=<folder>` (and `CTX_APP_DUMP`, which the frames are copied from): once a
+/// step has settled, every window as `<NN>-w<window>.png`, with `<NN>-w<window>.json` holding the
+/// checks that step made and the app's own view of the screen. So a person or a model can look at
+/// every state the test reaches.
+fn shoot(app: &mut App, r: &mut Report) {
+    let (Some(dir), Some(dump)) = (std::env::var_os("CTX_APP_SHOTS"), std::env::var_os("CTX_APP_DUMP")) else {
+        return;
+    };
+    let (dir, dump) = (std::path::PathBuf::from(dir), std::path::PathBuf::from(dump));
+    let checks: Vec<String> = r.order[r.checks_shot..].to_vec();
+    r.checks_shot = r.order.len();
+    let failed: Vec<&String> = checks.iter().filter(|c| r.failed.contains(c)).collect();
+    let wins: Vec<u64> = app.wins.keys().copied().filter(|w| *w != super::PLACEHOLDER).collect();
+    for w in wins {
+        if let Some(win) = app.wins.get_mut(&w) {
+            win.dirty = Some(super::Dirty::All);
+        }
+        app.redraw_dirty();
+        let name = format!("{:02}-w{w}", r.shots);
+        if std::fs::copy(dump.join(format!("window-{w}.png")), dir.join(format!("{name}.png"))).is_err() {
+            continue;
+        }
+        let meta = serde_json::json!({
+            "step": r.shots, "window": w, "checks": checks, "failed": failed, "inspect": app.inspect(),
+        });
+        let _ = std::fs::write(dir.join(format!("{name}.json")), serde_json::to_vec_pretty(&meta).unwrap_or_default());
+    }
+    r.shots += 1;
 }
 
 fn finish(report: Report) {
