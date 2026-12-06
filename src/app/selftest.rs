@@ -575,6 +575,10 @@ pub fn start() {
         }
         let before = app.views.get(&r.tab).map(|v| v.pos);
         let rows = app.views.get(&r.tab).map(|v| v.drawn.len()).unwrap_or(0);
+        if rows < 6 {
+            r.check(false, &format!("scrolled back, the tab shows its rows ({rows} drawn)"));
+            return;
+        }
         let mid = rows / 2;
         let mut steady = matches!(before, Some(ViewPos::At { .. }));
         let mut seen = Vec::new();
