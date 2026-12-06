@@ -29,8 +29,10 @@ for _ in $(seq 50); do [ -S "$CTX_HOME/run/server.sock" ] && break; sleep 0.1; d
 out=$CTX_HOME/selftest.out
 LANG=C.UTF-8 CTX_BIN="$ctx" CTX_APP_SELFTEST=1 "$app" > "$out" 2>&1 &
 appid=$!
-for _ in $(seq 120); do kill -0 $appid 2>/dev/null || break; sleep 1; done
-if kill -0 $appid 2>/dev/null; then kill $appid; echo "FAIL the self-test didn't finish in 120 seconds"; cat "$out"; exit 1; fi
+# CTX_APP_SELFTEST_SECONDS: longer when the memory ladder runs (CTX_APP_COUNTS).
+limit=${CTX_APP_SELFTEST_SECONDS:-120}
+for _ in $(seq "$limit"); do kill -0 $appid 2>/dev/null || break; sleep 1; done
+if kill -0 $appid 2>/dev/null; then kill $appid; echo "FAIL the self-test didn't finish in $limit seconds"; cat "$out"; exit 1; fi
 wait $appid; code=$?
 cat "$out"
 exit $code

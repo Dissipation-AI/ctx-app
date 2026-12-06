@@ -34,6 +34,8 @@ pub struct Report {
     pub checks_shot: usize,
     /// Every check, in the order it was made.
     pub order: Vec<String>,
+    /// What `CTX_APP_COUNTS` lines are part of: "test", or "ladder" for the memory ladder.
+    pub phase: &'static str,
 }
 
 impl Report {
@@ -60,6 +62,7 @@ fn run(mut steps: VecDeque<Step>, report: Report) {
     later(move |app| {
         let mut report = report;
         shoot(app, &mut report);
+        count(app, report.phase);
         step(app, &mut report);
         plat::after(700, Box::new(move || run(steps, report)));
     });
@@ -93,6 +96,19 @@ fn shoot(app: &mut App, r: &mut Report) {
         let _ = std::fs::write(dir.join(format!("{name}.json")), serde_json::to_vec_pretty(&meta).unwrap_or_default());
     }
     r.shots += 1;
+}
+
+/// With `CTX_APP_COUNTS=<file>`: a line per step, `<unix ms> <windows> <tabs> <phase>`, so a
+/// memory sampler outside the app can tell how much each window and tab costs.
+fn count(app: &App, phase: &str) {
+    let Some(path) = std::env::var_os("CTX_APP_COUNTS") else { return };
+    let windows = app.list.windows.len();
+    let tabs: usize = app.list.windows.iter().map(|w| w.tabs.len()).sum();
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{ms} {windows} {tabs} {}", if phase.is_empty() { "test" } else { phase });
+    }
 }
 
 fn finish(report: Report) {
@@ -938,6 +954,41 @@ pub fn start() {
         let after = bar(app).unwrap();
         r.check(fits(&after, first) && !fits(&after, last), "with the last tab selected, the bar scrolls to the first");
     }));
+    // The memory ladder (only with CTX_APP_COUNTS, when something outside measures memory): busy
+    // tabs one at a time, then busy windows, each left to settle, so memory can be read against
+    // the number of tabs and windows. Busy: 30,000 lines of scrollback, then a line every 0.1 s.
+    if std::env::var_os("CTX_APP_COUNTS").is_some() {
+        const BUSY: &str = "seq 1 30000; while :; do date; sleep 0.1; done";
+        fn ctx(args: &[&str]) {
+            if let Some(ctx) = plat::install::ctx_program() {
+                let _ = std::process::Command::new(&ctx).args(args).output();
+            }
+        }
+        steps.push_back(Box::new(|_, r| r.phase = "ladder"));
+        for i in 0..10 {
+            steps.push_back(Box::new(move |_, r| {
+                let name = format!("Busy {i}");
+                ctx(&["open", "tab", "in", "window", &r.window.to_string(), "named", &name]);
+                ctx(&["run", "in", &name, BUSY, "without", "waiting"]);
+            }));
+            steps.push_back(Box::new(|_, _| {}));
+        }
+        for i in 0..3 {
+            steps.push_back(Box::new(move |_, _| ctx(&["open", "window", "named", &format!("Busy window {i}")])));
+            steps.push_back(Box::new(move |app, _| {
+                let w = app.list.windows.iter().find(|w| w.name.as_deref() == Some(&format!("Busy window {i}")));
+                if let Some(t) = w.and_then(|w| w.tabs.first()) {
+                    ctx(&["run", "in", &t.number.to_string(), BUSY, "without", "waiting"]);
+                }
+            }));
+            steps.push_back(Box::new(|_, _| {}));
+        }
+        steps.push_back(Box::new(|app, r| {
+            let tabs: usize = app.list.windows.iter().map(|w| w.tabs.len()).sum();
+            r.check(tabs >= 10, &format!("the memory ladder opened its tabs and windows ({tabs} tabs)"));
+            r.phase = "test";
+        }));
+    }
     // With CTX_APP_SELFTEST_AGENT=<one of your agents>: choosing it from the switch menu really
     // switches the tab (an agent's tab opens in its place and the idle tab closes). Opt-in, as
     // it needs a real agent account and ctx's helper.
