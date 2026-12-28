@@ -310,6 +310,7 @@ dependencies = [
 name = "ctx-protocol"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "postcard",
  "serde",
  "serde_json",

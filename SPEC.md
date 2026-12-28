@@ -75,7 +75,7 @@ pixels from the same code, and only the window, input and font plumbing differ (
     copied text never mixes lines from two tabs.
   - Tile layout is saved per window in the app's state file and restored on relaunch.
   - Closing a tab removes its tile; the neighbour takes the space.
-- **Several servers, one set of windows** (decided 2026-12-27; not built yet). Each account's tabs
+- **Several servers, one set of windows** (decided and built 2026-12-27). Each account's tabs
   live in that account's own `ctx` server, so the app connects to yours and to each running
   server of an agent you own (see ctx's SPEC, "An account's tabs live only in its own server").
   - Your server keeps the windows' arrangement; a place in it can refer to an agent's tab by

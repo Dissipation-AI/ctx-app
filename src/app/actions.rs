@@ -221,14 +221,7 @@ impl App {
         let Some(w) = w else { return };
         let Some(target) = self.focused_tab(w) else { return };
         let folder = self.tab_info(target).map(|t| t.folder.clone());
-        let r = Request::OpenTab {
-            window: Some(WindowRef::Number(w)),
-            folder,
-            name: None,
-            agent: None,
-            like: None,
-            under: None,
-        };
+        let r = Request::OpenTab { window: Some(WindowRef::Number(w)), folder, name: None, like: None, under: None };
         self.request("ctx open tab", r, move |app, r| match r {
             Response::Ok(Output::Opened(o)) => {
                 if let Some(t) = o.tab {
@@ -534,7 +527,7 @@ impl App {
             let why = match &self.agents.error {
                 _ if self.agents.loading => "Loading agents…".to_string(),
                 Some(e) => format!("Couldn't list agents: {}", e.lines().next().unwrap_or("ctx failed")),
-                None => "No agents yet: ctx make agent named …".to_string(),
+                None => "No agents yet: ctx-fence make agent \"…\"".to_string(),
             };
             items.push(MenuItem::heading(&why));
         }
@@ -654,12 +647,13 @@ impl App {
         self.ensure_ticker();
         match kind {
             Kind::History => {
-                self.request("ctx list closed tabs", Request::ListClosedTabs { limit: 500 }, move |a, r| {
+                self.request_all("ctx list closed tabs", Request::ListClosedTabs { limit: 500 }, move |a, r| {
                     if let Response::Ok(Output::ClosedTabs(c)) = r
                         && let Some(p) = a.wins.get_mut(&w).and_then(|x| x.panel.as_mut())
                         && p.kind == Kind::History
                     {
-                        p.closed = c.tabs;
+                        p.closed.extend(c.tabs);
+                        p.closed.sort_by(|x, y| y.closed_at.cmp(&x.closed_at));
                         let first = p.visible_closed().first().map(|t| t.number);
                         a.dirty_win(w);
                         if let Some(t) = first {
@@ -673,7 +667,7 @@ impl App {
                     filter: Filter { tab: None, folder: None, by: None, since: None },
                     limit: 200,
                 };
-                self.request("ctx list activity", r, move |a, r| {
+                self.request_all("ctx list activity", r, move |a, r| {
                     if let Response::Ok(Output::Activity(list)) = r {
                         let mut seen: Vec<ActivityEntry> = list.entries;
                         for e in a.activity.drain(..) {
@@ -781,13 +775,27 @@ impl App {
                     filter: Filter { tab: None, folder: None, by: None, since: None },
                     limit: 100,
                 };
-                self.request(&format!("ctx find \"{text}\""), r, move |a, r| {
+                // Each server's hits as they come, the newest first.
+                self.request_all(&format!("ctx find \"{text}\""), r, move |a, r| {
                     if let Some(p) = a.wins.get_mut(&w).and_then(|x| x.panel.as_mut()) {
-                        p.searching = false;
-                        p.found = match r {
-                            Response::Ok(Output::Found(f)) => Some(f),
-                            _ => Some(FindResults { text: String::new(), hits: Vec::new(), total: 0, note: None }),
+                        let nothing = || FindResults {
+                            text: text.clone(),
+                            hits: Vec::new(),
+                            total: 0,
+                            note: None,
+                            unanswered: Vec::new(),
                         };
+                        if !std::mem::take(&mut p.searching) && p.found.as_ref().is_none_or(|f| f.text != text) {
+                            // An answer to a search since replaced.
+                            return;
+                        }
+                        let all = p.found.get_or_insert_with(nothing);
+                        if let Response::Ok(Output::Found(f)) = r {
+                            all.hits.extend(f.hits);
+                            all.hits.sort_by(|x, y| y.at.cmp(&x.at));
+                            all.total = all.total.saturating_add(f.total);
+                            all.note = all.note.take().or(f.note);
+                        }
                         p.scroll = [0.0; 2];
                     }
                     a.dirty_win(w);
@@ -825,7 +833,7 @@ impl App {
                 } else {
                     p.field.set("");
                     p.agent = Some(name.clone());
-                    self.agent_sentence(vec!["make".into(), "agent".into(), "named".into(), name]);
+                    self.agent_sentence(vec!["make".into(), "agent".into(), name]);
                 }
                 self.dirty_win(w);
             }
@@ -870,7 +878,7 @@ impl App {
             // A closed tab: show it in History.
             self.open_panel(w, Kind::History);
             if let Some(p) = self.wins.get_mut(&w).and_then(|x| x.panel.as_mut()) {
-                p.field.set(&format!("tab {}", h.tab));
+                p.field.set(&super::servers::tab_words(h.tab));
             }
             self.history_select(w, h.tab);
         }
@@ -1042,6 +1050,7 @@ impl App {
         self.quitting = true;
         self.save_state();
         if !self.loaded.keep_tabs_when_app_quits {
+            // (Agents' tabs run in agents' own servers, and stay.)
             let ws: Vec<u64> = self.list.windows.iter().map(|w| w.number).collect();
             for w in ws {
                 let _ = self.ask_server(

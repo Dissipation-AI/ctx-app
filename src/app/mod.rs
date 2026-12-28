@@ -16,6 +16,7 @@ pub mod editor;
 pub mod input;
 pub mod panels;
 pub mod selftest;
+pub mod servers;
 pub mod ui;
 #[cfg(target_os = "macos")]
 mod updates;
@@ -41,8 +42,10 @@ use crate::state::AppState;
 use crate::text::Row;
 use crate::theme::{self, Theme};
 use chrome::{BarLayout, Hit, Status};
+use ctx_protocol::peer;
 use ctx_protocol::*;
 use plat::Views;
+use servers::ENDED;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -360,9 +363,12 @@ pub struct Starter {
 pub struct App {
     pub client: Option<Client>,
     events: Option<Receiver<Event>>,
+    /// Agents' servers, and your own server's list before their tabs are put in it.
+    pub servers: servers::Servers,
     pub loaded: Loaded,
     pub config_path: PathBuf,
     pub themes_dir: PathBuf,
+    /// Every tab in your windows, agents' too: theirs numbered by place id ([`peer::place`]).
     pub list: TabList,
     pub wins: BTreeMap<u64, Win>,
     pub views: HashMap<u64, TabView>,
@@ -373,7 +379,8 @@ pub struct App {
     /// Tab → when another client last touched it, and whether it typed (vs read).
     pub touched: HashMap<u64, (Instant, bool)>,
     pub activity: VecDeque<ActivityEntry>,
-    callbacks: HashMap<u64, Box<dyn FnOnce(&mut App, Response)>>,
+    /// What to do with a reply, by the server it comes from (0: your own) and the request's id.
+    callbacks: HashMap<(u32, u64), Box<dyn FnOnce(&mut App, Response)>>,
     subscribed: Vec<u64>,
     known_windows: BTreeSet<u64>,
     /// Tabs in the last list, to tell which are new (for `new_tab_theme`).
@@ -452,10 +459,11 @@ pub fn launched() {
     let app = App {
         client: None,
         events: None,
+        servers: Default::default(),
         loaded,
         config_path: paths.config.clone(),
         themes_dir,
-        list: TabList { windows: Vec::new(), caller: None },
+        list: TabList { windows: Vec::new(), unanswered: Vec::new() },
         wins: BTreeMap::new(),
         views: HashMap::new(),
         state,
@@ -604,9 +612,10 @@ pub fn tab_label(t: &TabInfo) -> String {
         Some(h) => h.to_string(),
         None => short_folder(&t.folder),
     };
+    let ended = if t.state == ENDED { " (ended)" } else { "" };
     match &t.name {
-        Some(n) => format!("{n} — {folder}"),
-        None => folder,
+        Some(n) => format!("{n}{ended} — {folder}"),
+        None => folder + ended,
     }
 }
 
@@ -629,6 +638,7 @@ pub fn tab_lines(t: &TabInfo) -> (String, String) {
         },
         (None, None) => folder.rsplit('/').find(|p| !p.is_empty()).unwrap_or("~").to_string(),
     };
+    let label = if t.state == ENDED { format!("{label} (ended)") } else { label };
     (label, folder)
 }
 
@@ -738,32 +748,6 @@ impl App {
     // Talking to the server
     // -----------------------------------------------------------------------------------------
 
-    pub fn tell(&mut self, r: Request) {
-        if let Some(c) = self.client.as_mut() {
-            c.tell(r);
-        }
-    }
-
-    pub fn input(&mut self, tab: u64, i: AppInput) {
-        if let Some(c) = self.client.as_mut() {
-            c.input(tab, i);
-        }
-    }
-
-    /// Send a request and handle its reply later, without waiting for it.
-    pub fn request(&mut self, sentence: &str, r: Request, then: impl FnOnce(&mut App, Response) + 'static) {
-        if let Some(c) = self.client.as_mut() {
-            let id = c.send(sentence, r);
-            self.callbacks.insert(id, Box::new(then));
-        }
-    }
-
-    /// Send a request and wait for its reply (scrollback lines while scrolling: well under a
-    /// millisecond on a local socket, and capped).
-    pub fn ask_server(&mut self, sentence: &str, r: Request) -> Option<Response> {
-        self.client.as_mut()?.ask(sentence, r)
-    }
-
     fn drain_events(&mut self) {
         let mut events = Vec::new();
         if let Some(rx) = &self.events {
@@ -773,22 +757,26 @@ impl App {
         }
         for e in events {
             match e {
+                Event::Stream(StreamOut::TabsChanged(list)) => self.own_tabs(list),
                 Event::Stream(s) => self.on_stream(s),
                 Event::Reply(id, r) => {
-                    if let Some(cb) = self.callbacks.remove(&id) {
+                    if let Some(cb) = self.callbacks.remove(&(0, id)) {
                         cb(self, r);
                     }
                 }
+                // Your own programs open things themselves.
+                Event::Hand(..) => {}
                 Event::Disconnected(why) => self.disconnected(why),
             }
         }
+        self.drain_servers();
         self.redraw_dirty();
     }
 
     fn disconnected(&mut self, why: String) {
         self.client = None;
         self.events = None;
-        self.callbacks.clear();
+        self.callbacks.retain(|(server, _), _| *server != 0);
         if self.quitting || self.reconnecting {
             return;
         }
@@ -817,14 +805,17 @@ impl App {
     fn on_stream(&mut self, s: StreamOut) {
         match s {
             StreamOut::Screen(u) => self.on_screen(u),
-            StreamOut::TabsChanged(list) => self.on_tabs(list),
-            StreamOut::Show { tab } => self.show_tab(tab, false),
+            StreamOut::Show { tab } => self.show_when_listed(tab, false),
             StreamOut::Clipboard { text, .. } => {
                 // Programs may write the clipboard (OSC 52); reading it is refused by the server.
                 plat::set_clipboard(&text);
             }
             StreamOut::Activity(entry) => self.on_activity(entry),
-            StreamOut::Ended { .. } | StreamOut::Bytes(_) | StreamOut::Reply { .. } => {}
+            StreamOut::Ended { .. }
+            | StreamOut::Bytes(_)
+            | StreamOut::Reply { .. }
+            | StreamOut::TabsChanged(_)
+            | StreamOut::Hand { .. } => {}
         }
         self.update_secure_input();
     }
@@ -1329,6 +1320,10 @@ impl App {
     }
 
     fn pending_select(&mut self, w: u64, tab: u64) {
+        if peer::split(tab).0.is_some() {
+            // An agent's server doesn't know which of your windows it's in.
+            return self.show_when_listed(tab, true);
+        }
         if self.wins.contains_key(&w) && self.window_of(tab) == Some(w) {
             self.select_tab(w, tab);
             if let Some(win) = self.wins.get(&w) {
@@ -1341,61 +1336,32 @@ impl App {
         }
     }
 
-    /// A new tab in window `w` as agent `agent`'s account, in its home (`ctx switch to agent`).
+    /// A new tab as agent `agent`'s account, in its home, beside the tab window `w` shows.
     pub fn new_tab_as(&mut self, w: u64, agent: String) {
-        let r = Request::OpenTab {
-            window: Some(WindowRef::Number(w)),
-            folder: None,
-            name: None,
-            agent: Some(agent.clone()),
-            like: None,
-            under: None,
-        };
-        self.request(&format!("ctx switch to agent \"{agent}\""), r, move |app, r| match r {
-            Response::Ok(Output::Opened(o)) => {
-                if let Some(t) = o.tab {
-                    app.pending_select(o.window, t);
-                }
-            }
-            Response::Error(e) => app.error(&e.message),
-            _ => {}
-        });
+        let beside = self.focused_tab(w);
+        self.run_switch(vec!["switch".into(), "to".into(), "agent".into(), agent], beside);
     }
 
-    /// `ctx switch tab N to agent "a"`, as the CLI does it: the agent's tab opens in tab N's
-    /// place (same window, right after it) and is shown; tab N closes if it's idle.
+    /// The agent's tab opens in tab N's place, and tab N closes if it's idle.
     pub fn switch_tab(&mut self, tab: u64, agent: String) {
-        let Some((w, at, idle)) = self.list.windows.iter().find_map(|w| {
-            w.tabs.iter().position(|t| t.number == tab).map(|i| (w.number, i, w.tabs[i].state == "idle"))
-        }) else {
-            return;
-        };
-        let sentence = format!("ctx switch tab {tab} to agent \"{agent}\"");
-        let r = Request::OpenTab {
-            window: Some(WindowRef::Number(w)),
-            folder: None,
-            name: None,
-            agent: Some(agent),
-            like: None,
-            under: None,
-        };
-        self.request(&sentence.clone(), r, move |app, r| match r {
-            Response::Ok(Output::Opened(o)) => {
-                let Some(new) = o.tab else { return };
-                let m =
-                    Request::Move { tab: TabRef::Number(new), to: WindowRef::Number(w), position: Some(at as u32 + 2) };
-                app.request(&sentence, m, |_, _| {});
-                if idle {
-                    app.request(
-                        &sentence,
-                        Request::CloseTab { tab: TabRef::Number(tab), without_asking: true },
-                        |_, _| {},
-                    );
-                }
-                app.pending_select(o.window, new);
+        let (theirs, n) = peer::split(tab);
+        if theirs.is_some() {
+            // An agent's tab goes on; the other agent's opens beside it.
+            return self.run_switch(vec!["switch".into(), "to".into(), "agent".into(), agent], Some(tab));
+        }
+        let words = ["switch", "tab", &n.to_string(), "to", "agent", &agent].map(str::to_string);
+        self.run_switch(words.to_vec(), Some(tab));
+    }
+
+    /// `ctx switch …` as you'd type it: it starts the agent's server if none runs, opens the tab
+    /// there, gives it its place beside `beside`, and has this app show it.
+    fn run_switch(&mut self, words: Vec<String>, beside: Option<u64>) {
+        let beside = beside.map(|t| ("CTX_TAB".to_string(), t.to_string()));
+        agents::run("ctx", words, beside, |app, ok, _, err| {
+            if !ok {
+                app.error(err.trim());
             }
-            Response::Error(e) => app.error(&e.message),
-            _ => {}
+            app.scan_servers();
         });
     }
 
@@ -1417,14 +1383,7 @@ impl App {
     /// prompt once its shell is ready (the + menu's starters).
     pub fn new_tab_with(&mut self, w: u64, folder: Option<String>, command: Option<String>) {
         let folder = folder.or_else(|| self.focused_tab(w).and_then(|t| self.tab_info(t)).map(|t| t.folder.clone()));
-        let r = Request::OpenTab {
-            window: Some(WindowRef::Number(w)),
-            folder,
-            name: None,
-            agent: None,
-            like: None,
-            under: None,
-        };
+        let r = Request::OpenTab { window: Some(WindowRef::Number(w)), folder, name: None, like: None, under: None };
         self.request("ctx open tab", r, move |app, r| match r {
             Response::Ok(Output::Opened(o)) => {
                 if let Some(t) = o.tab {
@@ -1444,6 +1403,9 @@ impl App {
     }
 
     pub fn close_tab(&mut self, tab: u64, without_asking: bool) {
+        if self.tab_info(tab).is_some_and(|t| t.state == ENDED) {
+            return self.forget_ended(tab);
+        }
         let r = Request::CloseTab { tab: TabRef::Number(tab), without_asking };
         self.request(&format!("ctx close tab {tab}"), r, move |app, r| {
             if let Response::Error(e) = r {
@@ -1471,6 +1433,28 @@ impl App {
         if self.window_info(w).is_some_and(|i| self.is_agent_window(i)) {
             self.hide_window(w);
             return;
+        }
+        // Agents' tabs in it close at their own servers, so whether to ask is worked out here.
+        let tabs = self.window_info(w).map(|i| i.tabs.clone()).unwrap_or_default();
+        let theirs: Vec<u64> = tabs.iter().filter(|t| t.owner.is_some()).map(|t| t.number).collect();
+        if !theirs.is_empty() && !without_asking {
+            let busy: Vec<String> = tabs
+                .iter()
+                .filter(|t| t.state == "busy")
+                .map(|t| format!("{}: {}", tab_label(t), t.running.as_deref().unwrap_or("a command")))
+                .collect();
+            if !busy.is_empty() {
+                let text = format!("These are running:\n{}", busy.join("\n"));
+                return self.ask("Close this window?", &text, "Close", "Cancel", move |app, yes| {
+                    if yes {
+                        app.close_window(w, true);
+                    }
+                });
+            }
+        }
+        let without_asking = without_asking || !theirs.is_empty();
+        for t in theirs {
+            self.close_tab(t, true);
         }
         let r = Request::CloseWindow { window: WindowRef::Number(w), without_asking };
         self.request(&format!("ctx close window {w}"), r, move |app, r| {
@@ -1756,9 +1740,7 @@ impl App {
             view.columns = c as usize;
             if view.asked_size != Some((c, r)) {
                 view.asked_size = Some((c, r));
-                if let Some(cl) = self.client.as_mut() {
-                    cl.input(t, AppInput::Resize { columns: c, rows: r });
-                }
+                self.input(t, AppInput::Resize { columns: c, rows: r });
             }
         }
     }
@@ -1783,12 +1765,11 @@ impl App {
             let view = self.views.entry(t).or_insert_with(|| TabView::new(t));
             if view.look.as_ref() != Some(&look) {
                 view.look = Some(look.clone());
-                if let Some(c) = self.client.as_mut() {
-                    c.tell(Request::SetLook { tab: t, look });
-                }
+                self.tell(Request::SetLook { tab: t, look });
             }
         }
         tabs.sort();
+        self.subscribe_servers(&tabs);
         if tabs != self.subscribed {
             // Tabs no longer shown keep only their screen: their scrollback cache goes.
             for t in &self.subscribed {
@@ -1807,6 +1788,7 @@ impl App {
                 }
             }
             self.subscribed = tabs.clone();
+            tabs.retain(|t| peer::split(*t).0.is_none());
             self.tell(Request::Subscribe { tabs });
         }
     }
@@ -2015,7 +1997,7 @@ mod tests {
         assert_eq!(shell_quote("/tmp/it's"), "'/tmp/it'\\''s'");
     }
 
-    fn info(n: u64) -> TabInfo {
+    pub(super) fn info(n: u64) -> TabInfo {
         TabInfo {
             number: n,
             name: Some("Dev server".into()),

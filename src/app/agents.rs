@@ -1,9 +1,10 @@
-//! Agents in the app: the list (from `ctx list agents as json`), their colours, and running
-//! `ctx` sentences about them. The app never changes accounts or permissions itself: every
-//! change is a `ctx` sentence run as you, so the CLI is the one place the rules live.
+//! Agents in the app: the list (from `ctx-fence list agents as json`), their colours, and running
+//! `ctx-fence` sentences about them. The app never changes accounts or permissions itself: every
+//! change is a sentence run as you, so ctx-fence is the one place the rules live.
 
 use super::{App, plat, with_app};
 use crate::render::Rgb;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -11,16 +12,27 @@ pub struct Agent {
     pub name: String,
     pub full_name: String,
     pub home: String,
-    /// `ctx-agent.toml`'s colour, if set.
+    pub locked: bool,
+    /// The colour in ctx-fence's record, if set.
     pub colour: Option<String>,
-    /// Who may use its home: (who, "read" / "read and write" / …).
-    pub home_access: Vec<(String, String)>,
+    /// Other agents that see its tabs.
+    pub watchers: Vec<Watcher>,
+    /// Paths of yours it was given: (path, it may write, the OS still has it so).
     pub grants: Vec<(String, bool, bool)>,
     pub warnings: Vec<String>,
-    pub tabs: Vec<u64>,
-    pub limits: Option<(u64, u64, bool)>,
-    /// The spaces it's a member of.
-    pub spaces: Vec<String>,
+    /// As ctx-fence spells it: `8G`.
+    pub memory: Option<String>,
+    pub processes: Option<u64>,
+    /// The spaces it's in, and whether it may write there.
+    pub spaces: Vec<(String, bool)>,
+}
+
+/// An agent that may see another's tabs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Watcher {
+    pub name: String,
+    /// It may write the other's home, so it also drives its tabs.
+    pub administers: bool,
 }
 
 #[derive(Default)]
@@ -32,60 +44,66 @@ pub struct Agents {
     pub error: Option<String>,
 }
 
-/// Parse `ctx list agents as json`.
+/// Parse `ctx-fence list agents as json`.
 pub fn parse(json: &str) -> Vec<Agent> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
-    let s = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
-    v["agents"]
-        .as_array()
+    #[derive(serde::Deserialize)]
+    struct List {
+        agents: Vec<Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        name: String,
+        kind: String,
+        full_name: String,
+        home: String,
+        state: String,
+        colour: Option<String>,
+        limits: Limits,
+        grants: Vec<Grant>,
+        spaces: BTreeMap<String, String>,
+        observers: Vec<String>,
+        warnings: Vec<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Limits {
+        memory: Option<String>,
+        processes: Option<u64>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Grant {
+        path: String,
+        write: bool,
+        holds: bool,
+    }
+    let Ok(l) = serde_json::from_str::<List>(json) else { return Vec::new() };
+    let agents: Vec<&Entry> = l.agents.iter().filter(|a| a.kind == "agent").collect();
+    agents
+        .iter()
         .map(|a| {
-            a.iter()
-                .map(|x| Agent {
-                    name: s(x, "name"),
-                    full_name: s(x, "full_name"),
-                    home: s(x, "home"),
-                    colour: x["colour"].as_str().map(str::to_string),
-                    home_access: x["home_access"]
-                        .as_array()
-                        .map(|h| h.iter().map(|e| (s(e, "who"), s(e, "access"))).collect())
-                        .unwrap_or_default(),
-                    grants: x["grants"]
-                        .as_array()
-                        .map(|g| {
-                            g.iter()
-                                .map(|e| {
-                                    (
-                                        s(e, "path"),
-                                        e["write"].as_bool().unwrap_or(false),
-                                        e["holds"].as_bool().unwrap_or(true),
-                                    )
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    warnings: x["warnings"]
-                        .as_array()
-                        .map(|w| w.iter().filter_map(|e| e.as_str().map(str::to_string)).collect())
-                        .unwrap_or_default(),
-                    spaces: x["spaces"]
-                        .as_array()
-                        .map(|w| w.iter().filter_map(|e| e.as_str().map(str::to_string)).collect())
-                        .unwrap_or_default(),
-                    tabs: x["tabs"]
-                        .as_array()
-                        .map(|t| t.iter().filter_map(|e| e.as_u64()).collect())
-                        .unwrap_or_default(),
-                    limits: x["limits"].as_object().map(|l| {
-                        (
-                            l.get("memory_mb").and_then(|v| v.as_u64()).unwrap_or(0),
-                            l.get("processes").and_then(|v| v.as_u64()).unwrap_or(0),
-                            l.get("low_priority").and_then(|v| v.as_bool()).unwrap_or(false),
-                        )
-                    }),
-                })
-                .collect()
+            let writes_home = |o: &&&Entry| o.name != a.name && o.grants.iter().any(|g| g.write && g.path == a.home);
+            let administers =
+                agents.iter().filter(writes_home).map(|o| Watcher { name: o.name.clone(), administers: true });
+            let mut watchers: Vec<Watcher> = administers.collect();
+            for o in &a.observers {
+                if !watchers.iter().any(|w| w.name == *o) {
+                    watchers.push(Watcher { name: o.clone(), administers: false });
+                }
+            }
+            Agent {
+                name: a.name.clone(),
+                full_name: a.full_name.clone(),
+                home: a.home.clone(),
+                locked: a.state == "locked",
+                colour: a.colour.clone(),
+                watchers,
+                grants: a.grants.iter().map(|g| (g.path.clone(), g.write, g.holds)).collect(),
+                warnings: a.warnings.clone(),
+                memory: a.limits.memory.clone(),
+                processes: a.limits.processes,
+                spaces: a.spaces.iter().map(|(s, access)| (s.clone(), access == "write")).collect(),
+            }
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// An agent's colour: its own (a name or `#rrggbb`), else one picked from its name, so the same
@@ -120,13 +138,33 @@ fn named_or_hex(s: &str) -> Option<Rgb> {
     })
 }
 
-/// Run a `ctx` sentence as you, off the main thread; `then` gets (succeeded, stdout, stderr).
-pub fn run_ctx(args: Vec<String>, then: impl FnOnce(&mut App, bool, String, String) + 'static) {
+fn program(name: &str) -> Option<std::path::PathBuf> {
+    if name == "ctx" {
+        return plat::install::ctx_program();
+    }
+    // A build of ctx being tested (`CTX_BIN`) comes with its own ctx-fence.
+    let tested = std::env::var_os("CTX_BIN").and_then(|p| Some(std::path::Path::new(&p).parent()?.to_path_buf()));
+    tested
+        .into_iter()
+        .chain(["/usr/local/bin", "/usr/bin"].map(Into::into))
+        .map(|d: std::path::PathBuf| d.join(name))
+        .find(|p| p.exists())
+}
+
+/// Run a sentence of `ctx` or `ctx-fence` as you, off the main thread; `then` gets (succeeded,
+/// stdout, stderr).
+pub fn run(
+    name: &'static str,
+    args: Vec<String>,
+    env: Option<(String, String)>,
+    then: impl FnOnce(&mut App, bool, String, String) + 'static,
+) {
     let then = SendBox(Box::new(then));
     std::thread::spawn(move || {
-        let r = match plat::install::ctx_program() {
-            Some(ctx) => std::process::Command::new(ctx)
+        let r = match program(name) {
+            Some(p) => std::process::Command::new(p)
                 .args(&args)
+                .envs(env)
                 .stdin(std::process::Stdio::null())
                 .output()
                 .map(|o| {
@@ -136,8 +174,8 @@ pub fn run_ctx(args: Vec<String>, then: impl FnOnce(&mut App, bool, String, Stri
                         String::from_utf8_lossy(&o.stderr).into_owned(),
                     )
                 })
-                .unwrap_or_else(|e| (false, String::new(), format!("couldn't run ctx: {e}"))),
-            None => (false, String::new(), "ctx isn't installed.".into()),
+                .unwrap_or_else(|e| (false, String::new(), format!("couldn't run {name}: {e}"))),
+            None => (false, String::new(), format!("{name} isn't installed (ctx's scripts/install.sh does it).")),
         };
         plat::post_from_any_thread(Box::new(move || {
             let then = then;
@@ -158,12 +196,15 @@ impl App {
             return;
         }
         self.agents.loading = true;
-        run_ctx(vec!["list".into(), "agents".into(), "as".into(), "json".into()], |app, ok, out, err| {
+        run("ctx-fence", words(&["list", "agents", "as", "json"]), None, |app, ok, out, err| {
             app.agents.loading = false;
             app.agents.at = Some(Instant::now());
             app.agents.error = (!ok).then(|| err.trim().to_string());
             if ok {
-                let list = parse(&out);
+                let mut list = parse(&out);
+                for a in &mut list {
+                    a.warnings.extend(app.servers.trouble.get(&a.name).map(|(_, why)| why.clone()));
+                }
                 if list != app.agents.list {
                     app.agents.list = list;
                     for w in app.wins.values_mut() {
@@ -183,11 +224,11 @@ impl App {
 
     /// Run a sentence about agents and show what it says; then refresh the list.
     pub fn agent_sentence(&mut self, args: Vec<String>) {
-        run_ctx(args, |app, ok, out, err| {
+        run("ctx-fence", args, None, |app, ok, out, err| {
             if !ok {
                 app.error(err.trim());
             } else if !out.trim().is_empty() {
-                app.alert("ctx", out.trim());
+                app.alert("ctx-fence", out.trim());
             }
             app.refresh_agents(true);
         });
@@ -196,9 +237,10 @@ impl App {
     /// Add `agent` to `space`, making the space first if there isn't one (making one that
     /// exists fails harmlessly; if making it failed for another reason, adding says so).
     pub fn join_space(&mut self, agent: String, space: String) {
-        run_ctx(words(&["make", "space", "named", &space]), move |_, _, _, made_err| {
+        run("ctx-fence", words(&["make", "space", &space]), None, move |_, _, _, made_err| {
             let made_err = made_err.trim().to_string();
-            run_ctx(words(&["add", "agent", &agent, "to", "space", &space]), move |app, ok, out, err| {
+            let join = words(&["allow", "agent", &agent, "to", "write", "space", &space]);
+            run("ctx-fence", join, None, move |app, ok, out, err| {
                 if !ok {
                     let mut msg = err.trim().to_string();
                     if !made_err.is_empty() {
@@ -206,7 +248,7 @@ impl App {
                     }
                     app.error(&msg);
                 } else if !out.trim().is_empty() {
-                    app.alert("ctx", out.trim());
+                    app.alert("ctx-fence", out.trim());
                 }
                 app.refresh_agents(true);
             });
@@ -214,7 +256,7 @@ impl App {
     }
 }
 
-/// `["ctx", "allow", …]` words for a sentence, without the program name.
+/// Words for a sentence, without the program name.
 fn words(s: &[&str]) -> Vec<String> {
     s.iter().map(|w| w.to_string()).collect()
 }
@@ -346,6 +388,10 @@ impl App {
                             return;
                         }
                         let how = if b == Some(1) { "write" } else { "read" };
+                        let path = match path.strip_prefix('~') {
+                            Some(rest) => crate::client::home() + rest,
+                            None => path,
+                        };
                         app.agent_sentence(words(&["allow", "agent", &name, "to", how, &path]));
                     },
                 );
@@ -354,7 +400,7 @@ impl App {
                 let others: Vec<String> =
                     self.agents.list.iter().filter(|x| x.name != name).map(|x| x.name.clone()).collect();
                 let text = format!(
-                    "Which agent? ({}). Reading {name}'s home lets it see {name}'s tabs; writing it lets it drive them and change {name}'s instructions and settings.",
+                    "Which agent? ({}). An observer sees {name}'s tabs. An administrator also drives them, and may read and change everything in {name}'s home.",
                     if others.is_empty() { "there are no others yet".to_string() } else { others.join(", ") }
                 );
                 let buttons = vec!["Administer".to_string(), "Only see its tabs".to_string(), "Cancel".to_string()];
@@ -368,72 +414,65 @@ impl App {
                         if who.is_empty() || !matches!(b, Some(0 | 1)) {
                             return;
                         }
-                        let how = if b == Some(0) { "write" } else { "read" };
-                        app.agent_sentence(words(&["allow", "agent", &who, "to", how, "agent", &name]));
+                        let sentence = if b == Some(0) {
+                            words(&["allow", "agent", &who, "to", "write", &a.home])
+                        } else {
+                            words(&["allow", "agent", &who, "to", "observe", "agent", &name])
+                        };
+                        app.agent_sentence(sentence);
                     },
                 );
             }
             A::Memory => self.prompt(
                 &format!("Memory for {name}"),
-                "Across its tabs, e.g. 8 GB or 512 MB.",
-                "",
+                "Across everything it runs, e.g. 8G or 512M.",
+                a.memory.as_deref().unwrap_or_default(),
                 move |app, v| {
-                    if let Some(v) = v.filter(|v| !v.trim().is_empty()) {
-                        let mut w = words(&["limit", "agent", &name, "to"]);
-                        w.extend(v.split_whitespace().map(str::to_string));
-                        w.extend(words(&["of", "memory"]));
-                        app.agent_sentence(w);
+                    // (A person may well write "8 GB".)
+                    let size = v.unwrap_or_default().to_uppercase().replace([' ', 'B'], "");
+                    if !size.is_empty() {
+                        app.limit(&name, Some(size), a.processes);
                     }
                 },
             ),
             A::Processes => self.prompt(
                 &format!("Processes for {name}"),
                 "How many it may run at once, e.g. 200.",
-                "",
-                move |app, v| {
-                    if let Some(v) = v.filter(|v| !v.trim().is_empty()) {
-                        app.agent_sentence(words(&["limit", "agent", &name, "to", v.trim(), "processes"]));
-                    }
+                &a.processes.map(|n| n.to_string()).unwrap_or_default(),
+                move |app, v| match v.map(|v| v.trim().parse::<u64>()) {
+                    Some(Ok(n)) => app.limit(&name, a.memory, Some(n)),
+                    Some(Err(_)) => app.error("That isn't a number of processes."),
+                    None => {}
                 },
             ),
-            A::LowPriority => {
-                let low = a.limits.is_some_and(|l| l.2);
-                let to = if low { "normal" } else { "low" };
-                self.agent_sentence(words(&["limit", "agent", &name, "to", to, "priority"]));
-            }
             A::NoLimits => self.agent_sentence(words(&["limit", "agent", &name, "to", "nothing"])),
-            A::Reset => self.ask(
-                &format!("Reset {name}'s settings?"),
-                "Its ctx-agent.toml is rewritten as yours, with the defaults: no limits, its own colour.",
-                "Reset",
+            A::Lock if a.locked => self.agent_sentence(words(&["unlock", "agent", &name])),
+            A::Lock => self.ask(
+                &format!("Lock {name}?"),
+                "Everything it runs stops, and nothing starts as it until you unlock it. Its files stay.",
+                "Lock",
                 "Cancel",
                 move |app, yes| {
                     if yes {
-                        app.agent_sentence(words(&["reset", "agent", &name]));
+                        app.agent_sentence(words(&["lock", "agent", &name]));
                     }
                 },
             ),
             A::Remove => {
-                let buttons = vec![
-                    "Remove, keep its home".to_string(),
-                    "Remove and trash its home".to_string(),
-                    "Cancel".to_string(),
-                ];
-                let text = format!("This deletes the account {name}. Its home ({}) stays unless you trash it.", a.home);
-                self.ask_with(&format!("Remove {name}?"), &text, buttons, None, move |app, b, _| match b {
-                    Some(0) => app.agent_sentence(words(&["remove", "agent", &name])),
-                    Some(1) => app.agent_sentence(words(&["remove", "agent", &name, "with", "its", "files"])),
-                    _ => {}
+                let text = format!("This deletes the account {name}. Its home ({}) is archived.", a.home);
+                self.ask(&format!("Remove {name}?"), &text, "Remove", "Cancel", move |app, yes| {
+                    if yes {
+                        app.agent_sentence(words(&["remove", "agent", &name]));
+                    }
                 });
             }
             A::Forbid(i) => {
-                let Some((who, _)) = a.home_access.get(i).cloned() else { return };
-                let mut w = if who == "every agent" {
-                    words(&["forbid", "every", "agent"])
+                let Some(who) = a.watchers.get(i).cloned() else { return };
+                let w = if who.administers {
+                    words(&["forbid", "agent", &who.name, "to", "read", &a.home])
                 } else {
-                    words(&["forbid", "agent", &who])
+                    words(&["forbid", "agent", &who.name, "to", "observe", "agent", &name])
                 };
-                w.extend(words(&["to", "read", "agent", &name]));
                 self.agent_sentence(w);
             }
             A::TakeBack(i) => {
@@ -459,10 +498,19 @@ impl App {
                 );
             }
             A::LeaveSpace(i) => {
-                let Some(space) = a.spaces.get(i).cloned() else { return };
-                self.agent_sentence(words(&["take", "agent", &name, "out", "of", "space", &space]));
+                let Some((space, _)) = a.spaces.get(i).cloned() else { return };
+                self.agent_sentence(words(&["forbid", "agent", &name, "to", "read", "space", &space]));
             }
         }
+    }
+
+    /// Set both limits: a `ctx-fence limit` sentence replaces all of an agent's.
+    fn limit(&mut self, name: &str, memory: Option<String>, processes: Option<u64>) {
+        let parts = [memory.map(|m| format!("{m} of memory")), processes.map(|n| format!("{n} processes"))];
+        let limits = parts.into_iter().flatten().collect::<Vec<_>>().join(" and ");
+        let mut w = words(&["limit", "agent", name, "to"]);
+        w.extend(limits.split(' ').map(str::to_string));
+        self.agent_sentence(w);
     }
 }
 
@@ -471,16 +519,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_the_cli_list() {
-        let j = r#"{"schema":1,"agents":[{"name":"mail","full_name":"Mail","uid":601,"home":"/Users/c/Agents/mail","home_access":[{"who":"you","access":"read and write"}],"grants":[{"path":"/Users/c/Context","write":false,"holds":true}],"limits":{"memory_mb":0,"processes":50,"low_priority":true},"colour":"teal","warnings":[],"tabs":[3],"spaces":["research"]}],"helper_running":true}"#;
-        let a = parse(j);
-        assert_eq!(a.len(), 1);
-        assert_eq!(a[0].name, "mail");
-        assert_eq!(a[0].colour.as_deref(), Some("teal"));
-        assert_eq!(a[0].tabs, vec![3]);
-        assert_eq!(a[0].limits, Some((0, 50, true)));
-        assert_eq!(a[0].home_access[0], ("you".into(), "read and write".into()));
-        assert_eq!(a[0].spaces, vec!["research".to_string()]);
+    fn parses_ctx_fences_list() {
+        let agent = |name: &str, more: &str| {
+            format!(
+                r#"{{"name":"{name}","kind":"agent","full_name":"","uid":601,"home":"/Users/{name}","state":"active","colour":null,"limits":{{"memory":"8G","swap":null,"disk":null,"processes":50,"cpu_weight":null}},"spaces":{{"research":"write"}},"projects":{{}},"manages":[],"warnings":[],{more}}}"#
+            )
+        };
+        let mail = agent(
+            "mail",
+            r##""observers":["boss","eye"],"grants":[{"path":"/Users/c/x","write":false,"holds":true}]"##,
+        );
+        let boss = agent("boss", r#""observers":[],"grants":[{"path":"/Users/mail","write":true,"holds":true}]"#);
+        let you = agent("c", r#""observers":[],"grants":[]"#).replace(r#""kind":"agent""#, r#""kind":"human""#);
+        let a = parse(&format!(r#"{{"schema":1,"agents":[{mail},{boss},{you}]}}"#));
+        assert_eq!(a.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["mail", "boss"], "people aren't agents");
+        assert_eq!((a[0].memory.as_deref(), a[0].processes), (Some("8G"), Some(50)));
+        let w = |name: &str, administers| Watcher { name: name.into(), administers };
+        assert_eq!(a[0].watchers, [w("boss", true), w("eye", false)]);
+        assert_eq!(a[0].grants, [("/Users/c/x".to_string(), false, true)]);
+        assert_eq!(a[0].spaces, [("research".to_string(), true)]);
     }
 
     #[test]

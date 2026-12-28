@@ -4,12 +4,13 @@
 //! them, as a tree you can rearrange by dragging).
 //!
 //! Agents lists agents' accounts, what each may reach, and edits their instructions; every change
-//! there is a `ctx` sentence.
+//! there is a `ctx-fence` sentence.
 //!
 //! A panel is laid out as a list of [`Item`]s (a rectangle, how to draw it, and what clicking it
 //! does), so drawing and hit-testing can't disagree.
 
 use super::chrome::{ChromeFonts, Status};
+use super::servers::tab_words;
 use super::ui::{self, Colors, Field};
 use crate::layout::Rect;
 use crate::render::{Canvas, Fonts, PathOp, Rgb, TileFrame, Trunc, mix};
@@ -92,11 +93,11 @@ pub enum AgentAct {
     Administer,
     Memory,
     Processes,
-    LowPriority,
     NoLimits,
-    Reset,
+    /// Lock it, or unlock it.
+    Lock,
     Remove,
-    /// Take away an entry on its home (index into `home_access`).
+    /// Take away what another agent may see (index into `watchers`).
     Forbid(usize),
     /// Take back a grant (index into `grants`).
     TakeBack(usize),
@@ -486,7 +487,7 @@ fn agents(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
     let mut ry = list.y + 8.0 - p.scroll[0];
     if shown.is_empty() {
         let msg = if ctx.agents.is_empty() {
-            "No agents yet. Type a name above and press Return to make one: its own account, with its home in ~/Agents."
+            "No agents yet. Type a name above and press Return to make one: its own account, with a private home."
         } else {
             "No agent matches. Press Return to make one with this name."
         };
@@ -514,7 +515,11 @@ fn agents(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
             if !a.full_name.is_empty() && a.full_name != a.name {
                 sub.push(a.full_name.clone());
             }
-            sub.push(match a.tabs.len() {
+            let tabs = ctx.list.windows.iter().flat_map(|w| &w.tabs);
+            if a.locked {
+                sub.push("locked".into());
+            }
+            sub.push(match tabs.filter(|t| t.owner.as_ref() == Some(&a.name)).count() {
                 0 => "no tabs".to_string(),
                 1 => "1 tab".to_string(),
                 n => format!("{n} tabs"),
@@ -620,30 +625,20 @@ fn agents(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
         text(items, Rect::new(x, *y, w, 18.0), Font::Bold, title.to_string(), col.text);
         *y += 24.0;
     };
-    section(items, &mut y, "Who may use its home");
-    if a.home_access.is_empty() {
-        text(items, Rect::new(x, y, w, 18.0), Font::Label, "Only the agent itself.", col.dim);
+    section(items, &mut y, "Who may use its tabs");
+    if a.watchers.is_empty() {
+        text(items, Rect::new(x, y, w, 18.0), Font::Label, "You and the agent itself.", col.dim);
         y += 24.0;
     }
-    for (i, (who, access)) in a.home_access.iter().enumerate() {
-        let what = if access.contains("write") {
-            format!("{who} may {access} it: administers it")
+    for (i, who) in a.watchers.iter().enumerate() {
+        let what = if who.administers {
+            format!("{} administers it: reads and writes its home, sees and drives its tabs", who.name)
         } else {
-            format!("{who} may {access} it: sees its tabs")
+            format!("{} observes it: sees its tabs", who.name)
         };
         text(items, Rect::new(x, y + 3.0, w - 110.0, 18.0), Font::Label, what, col.text);
-        if who != "you" {
-            button(
-                items,
-                ctx,
-                x + w - 90.0,
-                y,
-                "Take away",
-                false,
-                hov(AgentAct::Forbid(i)),
-                PanelHit::Act(AgentAct::Forbid(i)),
-            );
-        }
+        let act = AgentAct::Forbid(i);
+        button(items, ctx, x + w - 90.0, y, "Take away", false, hov(act), PanelHit::Act(act));
         y += 30.0;
     }
     y += 6.0;
@@ -682,8 +677,9 @@ fn agents(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
         text(items, Rect::new(x, y, w, 18.0), Font::Label, "In no space: only its home is its own to share.", col.dim);
         y += 24.0;
     }
-    for (i, space) in a.spaces.iter().enumerate() {
-        text(items, Rect::new(x, y + 3.0, w - 110.0, 18.0), Font::Label, space.clone(), col.text);
+    for (i, (space, writes)) in a.spaces.iter().enumerate() {
+        let what = format!("{space}{}", if *writes { "" } else { " (reads)" });
+        text(items, Rect::new(x, y + 3.0, w - 110.0, 18.0), Font::Label, what, col.text);
         button(
             items,
             ctx,
@@ -698,20 +694,12 @@ fn agents(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
     }
     y += 6.0;
     section(items, &mut y, "Limits");
-    let (mem, procs, low) = a.limits.unwrap_or_default();
     let mut parts = Vec::new();
-    if mem > 0 {
-        parts.push(if mem % 1024 == 0 {
-            format!("{} GB of memory", mem / 1024)
-        } else {
-            format!("{mem} MB of memory")
-        });
+    if let Some(m) = &a.memory {
+        parts.push(format!("{m} of memory"));
     }
-    if procs > 0 {
-        parts.push(format!("{procs} processes"));
-    }
-    if low {
-        parts.push("low priority".into());
+    if let Some(n) = a.processes {
+        parts.push(format!("{n} processes"));
     }
     text(
         items,
@@ -722,12 +710,9 @@ fn agents(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
     );
     y += 26.0;
     let mut bx = x;
-    for (label, act) in [
-        ("Memory…", AgentAct::Memory),
-        ("Processes…", AgentAct::Processes),
-        (if low { "Low priority ✓" } else { "Low priority" }, AgentAct::LowPriority),
-        ("No limits", AgentAct::NoLimits),
-    ] {
+    for (label, act) in
+        [("Memory…", AgentAct::Memory), ("Processes…", AgentAct::Processes), ("No limits", AgentAct::NoLimits)]
+    {
         bx += button(items, ctx, bx, y, label, false, hov(act), PanelHit::Act(act)) + 8.0;
     }
     y += 40.0;
@@ -738,8 +723,9 @@ fn agents(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
         }
     }
     y += 10.0;
+    let lock = if a.locked { "Unlock" } else { "Lock…" };
     let mut bx = x;
-    for (label, act) in [("Reset its settings", AgentAct::Reset), ("Remove…", AgentAct::Remove)] {
+    for (label, act) in [(lock, AgentAct::Lock), ("Remove…", AgentAct::Remove)] {
         bx += button(items, ctx, bx, y, label, false, hov(act), PanelHit::Act(act)) + 8.0;
     }
     items.push(Item { rect: pane, op: Op::Clip(None), hit: None });
@@ -754,7 +740,7 @@ fn details_height(a: &super::agents::Agent) -> f64 {
         + 30.0
         + 40.0
         + 24.0
-        + rows(a.home_access.len())
+        + rows(a.watchers.len())
         + 6.0
         + 24.0
         + rows(a.grants.len())
@@ -826,8 +812,8 @@ fn history(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
             let ended = if t.ended == "interrupted" { " · interrupted" } else { "" };
             let commands = if t.commands == 1 { "1 command".to_string() } else { format!("{} commands", t.commands) };
             let detail = format!(
-                "tab {} · {} · {commands}{by}{ended} · {}",
-                t.number,
+                "{} · {} · {commands}{by}{ended} · {}",
+                tab_words(t.number),
                 ago(&t.closed_at),
                 super::short_folder(&t.folder)
             );
@@ -862,8 +848,8 @@ fn history(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
     hit(items, reopen, PanelHit::Reopen(sel));
     if let Some(t) = p.closed.iter().find(|t| t.number == sel) {
         let title = match &t.name {
-            Some(n) => format!("tab {} — {n}", t.number),
-            None => format!("tab {}", t.number),
+            Some(n) => format!("{} — {n}", tab_words(t.number)),
+            None => tab_words(t.number),
         };
         text(items, Rect::new(vx + 14.0, viewer.y + 12.0, reopen.x - vx - 24.0, 18.0), Font::Bold, title, col.text);
     }
@@ -910,8 +896,8 @@ fn activity(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
                 None => e.client.clone(),
             };
             let what = match (&e.typed, e.tab) {
-                (Some(t), Some(tab)) => format!("typed `{t}` in tab {tab}"),
-                (None, Some(tab)) => format!("ran `{}` on tab {tab}", e.sentence),
+                (Some(t), Some(tab)) => format!("typed `{t}` in {}", tab_words(tab)),
+                (None, Some(tab)) => format!("ran `{}` on {}", e.sentence, tab_words(tab)),
                 (_, None) => format!("ran `{}`", e.sentence),
             };
             let typed = e.typed.is_some();
@@ -960,7 +946,7 @@ fn find_all(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
                         (Some(c), _) => format!("output of `{c}`"),
                         (None, w) => w.to_string(),
                     };
-                    let head = format!("tab {}{name}", h.tab);
+                    let head = format!("{}{name}", tab_words(h.tab));
                     let hw = ctx.fonts.label_bold.measure(&head) / ctx.scale;
                     text(items, Rect::new(r.x + 10.0, r.y + 4.0, r.w - 20.0, 18.0), Font::Bold, head, col.accent);
                     text(
@@ -1085,7 +1071,7 @@ fn overview(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
                 Status::AgentWaiting => (col.waiting, "waiting for you"),
             };
             fill(items, Rect::new(tr.x + 12.0, tr.y + 10.0, 8.0, 8.0), dot, 4.0);
-            let meta = format!("tab {} · {state}", t.number);
+            let meta = format!("{} · {state}", tab_words(t.number));
             let mw = (ctx.fonts.small.measure(&meta) / ctx.scale + 4.0).min(tw * 0.5);
             text(items, Rect::new(tr.x + 28.0, tr.y + 5.0, tw - mw - 40.0, 18.0), Font::Bold, label, [235, 235, 235]);
             text(items, Rect::new(tr.x + tw - mw - 10.0, tr.y + 6.0, mw, 16.0), Font::Small, meta, [190, 190, 190]);
