@@ -107,6 +107,7 @@ jobs:
 
       - name: Update ctx, CTX.app and the helper together (ctx/scripts/update-e2e.sh)
         run: |
+          mkdir -p ~/.cargo
           printf '[profile.release]\nlto = false\ncodegen-units = 16\nopt-level = 1\n' >> ~/.cargo/config.toml
           (cd ctx-app && cargo xtask bundle)
           (cd ctx && cargo build --release && scripts/update-e2e.sh)
