@@ -23,7 +23,14 @@ A development build finds `ctx` next to it (`../ctx/target/…`) and starts the 
 launchd the same way the command line does. The bundled app registers the server with
 `SMAppService` and offers to link `ctx` and `bro` into your PATH the first time it runs.
 
-To replace an installed copy with a fresh build, and have macOS ask its privacy questions again:
+To update an installed CTX.app, together with `ctx` and the root helper, to the newest versions that
+passed CI:
+
+```sh
+sudo ctx update
+```
+
+To replace only an installed CTX.app with a build of this checkout, and have macOS ask its privacy questions again:
 
 ```sh
 scripts/install-mac.sh          # build, quit CTX, stop the server (asks), remove the old app,

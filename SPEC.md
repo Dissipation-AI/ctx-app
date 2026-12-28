@@ -245,6 +245,14 @@ always go to the program, as in Terminal.app.
   record, so a server that doesn't come up is registered again (about 13 seconds the first time
   after a reinstall). The app notes which copy registered it in `<data>/server-registration`:
   the bundle's path, then the bundled `ctx`'s size and modification time. A trial or test setup (`CTX_HOME`) never touches launchd or PATH.
+- **Updates** (2026-12-27; ctx's SPEC, "Updates for everyone"). `sudo ctx update` replaces the app,
+  `ctx` and the root helper together and opens the app again; tabs keep running. A minute after
+  launch and once a day the installed app runs `ctx update as json` at background priority, which
+  builds the newest set and installs nothing, and shows a banner with the command to copy when a set
+  is ready. The app never asks for a password. `CTX --version` names its commit, the ctx commit it
+  was built with and the protocol. A commit counts as passed when this repository's CI workflow
+  succeeded on it, built against the newest ctx that passed its own. An app older than the running
+  server doesn't restart it (the same server would come back) and says to update.
 - Signed with Developer ID, hardened runtime, notarized. No App Sandbox (it must talk to the
   server's socket and launch it), but no entitlements beyond what that needs.
 

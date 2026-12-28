@@ -110,7 +110,8 @@ impl Client {
                     return Ok((Client { writer: stream, pending, next_id: 1 }, rx));
                 }
                 Some(Welcome::VersionMismatch { busy_tabs, server_protocol, .. }) => {
-                    if busy_tabs.is_empty() && !restarted {
+                    // (A newer server would come back as the same newer server.)
+                    if busy_tabs.is_empty() && !restarted && server_protocol < PROTOCOL_VERSION {
                         let mut frame = (RESTART_MAGIC.len() as u32).to_le_bytes().to_vec();
                         frame.extend_from_slice(RESTART_MAGIC);
                         let _ = stream.write_all(&frame);
@@ -212,6 +213,11 @@ fn read_loop(mut stream: UnixStream, pending: Arc<Mutex<HashMap<u64, Waiter>>>, 
 /// Wait until a server accepts connections (after a restart, or after launchd starts it).
 /// The running server speaks another protocol and has busy tabs, so it didn't restart by itself.
 fn mismatch_message(server_protocol: u32, busy: &[u64]) -> String {
+    if server_protocol > PROTOCOL_VERSION {
+        return format!(
+            "CTX is older than the running ctx server (protocol {PROTOCOL_VERSION}, the server {server_protocol}). Put them on one version, in a terminal: sudo ctx update"
+        );
+    }
     let tabs: Vec<String> = busy.iter().map(|t| t.to_string()).collect();
     let tabs = match tabs.len() {
         1 => format!("tab {}", tabs[0]),

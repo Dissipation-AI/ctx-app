@@ -10,7 +10,13 @@ fn main() {
             args.get(2).map(String::as_str).unwrap_or("CTX.iconset"),
         ))),
         Some("--start-server") => std::process::exit(ctx_app::app::plat::install::start_server_main()),
-        Some("--version") => println!("CTX {}", env!("CARGO_PKG_VERSION")),
+        Some("--version") => println!(
+            "CTX {}+{} (ctx {}, protocol {})",
+            env!("CARGO_PKG_VERSION"),
+            env!("CTX_APP_COMMIT"),
+            ctx_protocol::COMMIT,
+            ctx_protocol::PROTOCOL_VERSION
+        ),
         _ => ctx_app::app::run(),
     }
 }

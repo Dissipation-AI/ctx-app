@@ -17,6 +17,8 @@ pub mod input;
 pub mod panels;
 pub mod selftest;
 pub mod ui;
+#[cfg(target_os = "macos")]
+mod updates;
 
 #[cfg(target_os = "macos")]
 pub mod mac;
@@ -518,6 +520,8 @@ pub fn launched() {
     plat::install::first_run_then(|| {
         connect();
     });
+    #[cfg(target_os = "macos")]
+    updates::start();
 }
 
 /// Connect to the server (starting it if needed) and subscribe. Starting the server and
