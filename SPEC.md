@@ -75,6 +75,19 @@ pixels from the same code, and only the window, input and font plumbing differ (
     copied text never mixes lines from two tabs.
   - Tile layout is saved per window in the app's state file and restored on relaunch.
   - Closing a tab removes its tile; the neighbour takes the space.
+- **Several servers, one set of windows** (decided 2026-12-27; not built yet). Each account's tabs
+  live in that account's own `ctx` server, so the app connects to yours and to each running
+  server of an agent you own (see ctx's SPEC, "An account's tabs live only in its own server").
+  - Your server keeps the windows' arrangement; a place in it can refer to an agent's tab by
+    account and number. Agents' own tabs appear in the Agents window.
+  - An agent's name on a tab comes from the account its server runs as, not from what the server
+    says. Everything an agent's server sends is untrusted input: a malformed message closes that
+    connection and nothing else.
+  - If an agent's server stops, its tabs show that they ended, and the rest of the app carries on.
+  - The app does what an agent's `open` and `pbcopy` ask, under the rules in ctx's SPEC ("Your
+    session's helpers"), and applies those rules itself.
+  - The memory budget doesn't change. A connection to a server with no visible tab costs next to
+    nothing.
 - The app reconnects to all existing `ctx` windows on launch (they survive an app crash).
 - **Tab labels** show the tab's name, if it has one, and its current folder, e.g.
   `Dev server — ~/code/site`; when space is tight the folder is shortened from the left and the
