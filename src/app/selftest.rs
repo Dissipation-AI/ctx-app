@@ -771,10 +771,14 @@ pub fn start() {
             full_name: "Self test".into(),
             home: home.display().to_string(),
             colour: Some("teal".into()),
-            home_access: vec![("you".into(), "read and write".into()), ("foreman".into(), "read and write".into())],
+            watchers: vec![
+                super::agents::Watcher { name: "foreman".into(), administers: true },
+                super::agents::Watcher { name: "auditor".into(), administers: false },
+            ],
             grants: vec![("/tmp/shared".into(), false, true)],
-            limits: Some((8192, 200, true)),
-            spaces: vec!["job-search".into()],
+            memory: Some("8G".into()),
+            processes: Some(200),
+            spaces: vec![("job-search".into(), true)],
             ..Default::default()
         }];
         app.agents.at = Some(std::time::Instant::now());
@@ -1027,9 +1031,9 @@ pub fn start() {
         steps.push_back(Box::new(|app, r| {
             let Some((t, i)) = r.switched else { return r.check(false, "a tab was switched") };
             let name = std::env::var("CTX_APP_SELFTEST_AGENT").unwrap_or_default();
-            let win =
-                app.list.windows.iter().find(|x| x.tabs.iter().any(|x| x.owner.as_deref() == Some(name.as_str())));
-            let placed = win.and_then(|x| x.tabs.get(i)).is_some_and(|x| x.owner.as_deref() == Some(name.as_str()));
+            // Any other tabs of the agent's are in the Agents window.
+            let theirs = |x: &ctx_protocol::TabInfo| x.owner.as_deref() == Some(name.as_str());
+            let placed = app.list.windows.iter().any(|x| x.number == r.window && x.tabs.get(i).is_some_and(theirs));
             let gone = !app.list.windows.iter().any(|x| x.tabs.iter().any(|x| x.number == t));
             r.check(placed && gone, &format!("choosing {name} switches the tab in place, and the idle tab closes"));
         }));
