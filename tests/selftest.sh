@@ -9,6 +9,8 @@ CTX_HOME=$(mktemp -d /tmp/ctx-app-selftest.XXXXXX)
 export CTX_HOME
 mkdir -p "$CTX_HOME/home"
 printf 'shell = "/bin/zsh"\n' > "$CTX_HOME/config.toml"
+# The Mac's own prompt names the computer: a long name (CI's) wraps what the test types.
+echo "PS1='%1~ %% '" > "$CTX_HOME/home/.zshrc"
 pids=()
 # The server's shells may still write (history) as they exit: wait for it, then retry.
 cleanup() {
