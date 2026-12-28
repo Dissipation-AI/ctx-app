@@ -36,7 +36,12 @@ pub struct Report {
     pub order: Vec<String>,
     /// What `CTX_APP_COUNTS` lines are part of: "test", or "ladder" for the memory ladder.
     pub phase: &'static str,
+    /// What the screen must show before the next step, which waits for it up to `WAIT` (a loaded
+    /// machine can take longer than the pause between steps).
+    until: Option<Box<dyn Fn(&App) -> bool>>,
 }
+
+const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Report {
     fn check(&mut self, ok: bool, what: &str) {
@@ -64,7 +69,21 @@ fn run(mut steps: VecDeque<Step>, report: Report) {
         shoot(app, &mut report);
         count(app, report.phase);
         step(app, &mut report);
-        plat::after(700, Box::new(move || run(steps, report)));
+        plat::after(700, Box::new(move || settle(steps, report, std::time::Instant::now())));
+    });
+}
+
+/// The next step, once what the last one waits for has happened (or `WAIT` has passed: the next
+/// step's check then fails and says what's missing).
+fn settle(steps: VecDeque<Step>, report: Report, since: std::time::Instant) {
+    later(move |app| {
+        let mut report = report;
+        if report.until.as_ref().is_some_and(|u| !u(app)) && since.elapsed() < WAIT {
+            plat::after(100, Box::new(move || settle(steps, report, since)));
+            return;
+        }
+        report.until = None;
+        run(steps, report);
     });
 }
 
@@ -222,12 +241,19 @@ pub fn start() {
         r.check(lines.iter().any(|l| l.trim_end() == "ctx-selftest-ok"), "typing goes through text input and runs");
         // Arrow keys at the prompt move the cursor, with nothing else changing on screen.
         type_text(app, r.window, "abcdef");
+        let tab = r.tab;
+        r.until = Some(Box::new(move |app| screen_text(app, tab).iter().any(|l| l.trim_end().ends_with("abcdef"))));
     }));
     steps.push_back(Box::new(|app, r| {
-        r.cursor = app.views.get(&r.tab).and_then(|v| v.screen.cursor);
+        let cursor = |app: &App, tab| app.views.get(&tab).and_then(|v| v.screen.cursor);
+        r.cursor = cursor(app, r.tab);
         for _ in 0..3 {
             key(app, r.window, 123, 0);
         }
+        let (tab, before) = (r.tab, r.cursor);
+        r.until = Some(Box::new(
+            move |app| matches!((before, cursor(app, tab)), (Some((x0, _)), Some((x1, _))) if x1 + 3 <= x0),
+        ));
     }));
     steps.push_back(Box::new(|app, r| {
         let now = app.views.get(&r.tab).and_then(|v| v.screen.cursor);
