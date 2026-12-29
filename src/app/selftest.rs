@@ -771,10 +771,7 @@ pub fn start() {
             full_name: "Self test".into(),
             home: home.display().to_string(),
             colour: Some("teal".into()),
-            watchers: vec![
-                super::agents::Watcher { name: "foreman".into(), administers: true },
-                super::agents::Watcher { name: "auditor".into(), administers: false },
-            ],
+            administrators: vec!["foreman".into()],
             grants: vec![("/tmp/shared".into(), false, true)],
             memory: Some("8G".into()),
             processes: Some(200),

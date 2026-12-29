@@ -15,8 +15,8 @@ pub struct Agent {
     pub locked: bool,
     /// The colour in ctx-fence's record, if set.
     pub colour: Option<String>,
-    /// Other agents that see its tabs.
-    pub watchers: Vec<Watcher>,
+    /// Other agents that may write its home.
+    pub administrators: Vec<String>,
     /// Paths of yours it was given: (path, it may write, the OS still has it so).
     pub grants: Vec<(String, bool, bool)>,
     pub warnings: Vec<String>,
@@ -25,14 +25,6 @@ pub struct Agent {
     pub processes: Option<u64>,
     /// The spaces it's in, and whether it may write there.
     pub spaces: Vec<(String, bool)>,
-}
-
-/// An agent that may see another's tabs.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Watcher {
-    pub name: String,
-    /// It may write the other's home, so it also drives its tabs.
-    pub administers: bool,
 }
 
 #[derive(Default)]
@@ -61,7 +53,6 @@ pub fn parse(json: &str) -> Vec<Agent> {
         limits: Limits,
         grants: Vec<Grant>,
         spaces: BTreeMap<String, String>,
-        observers: Vec<String>,
         warnings: Vec<String>,
     }
     #[derive(serde::Deserialize)]
@@ -81,21 +72,13 @@ pub fn parse(json: &str) -> Vec<Agent> {
         .iter()
         .map(|a| {
             let writes_home = |o: &&&Entry| o.name != a.name && o.grants.iter().any(|g| g.write && g.path == a.home);
-            let administers =
-                agents.iter().filter(writes_home).map(|o| Watcher { name: o.name.clone(), administers: true });
-            let mut watchers: Vec<Watcher> = administers.collect();
-            for o in &a.observers {
-                if !watchers.iter().any(|w| w.name == *o) {
-                    watchers.push(Watcher { name: o.clone(), administers: false });
-                }
-            }
             Agent {
                 name: a.name.clone(),
                 full_name: a.full_name.clone(),
                 home: a.home.clone(),
                 locked: a.state == "locked",
                 colour: a.colour.clone(),
-                watchers,
+                administrators: agents.iter().filter(writes_home).map(|o| o.name.clone()).collect(),
                 grants: a.grants.iter().map(|g| (g.path.clone(), g.write, g.holds)).collect(),
                 warnings: a.warnings.clone(),
                 memory: a.limits.memory.clone(),
@@ -400,10 +383,10 @@ impl App {
                 let others: Vec<String> =
                     self.agents.list.iter().filter(|x| x.name != name).map(|x| x.name.clone()).collect();
                 let text = format!(
-                    "Which agent? ({}). An observer sees {name}'s tabs. An administrator also drives them, and may read and change everything in {name}'s home.",
+                    "Which agent? ({}). It may read and change everything in {name}'s home. {name}'s tabs stay yours and its own.",
                     if others.is_empty() { "there are no others yet".to_string() } else { others.join(", ") }
                 );
-                let buttons = vec!["Administer".to_string(), "Only see its tabs".to_string(), "Cancel".to_string()];
+                let buttons = vec!["Administer".to_string(), "Cancel".to_string()];
                 self.ask_with(
                     &format!("Let an agent look after {name}"),
                     &text,
@@ -411,15 +394,9 @@ impl App {
                     Some(String::new()),
                     move |app, b, who| {
                         let who = who.trim().to_string();
-                        if who.is_empty() || !matches!(b, Some(0 | 1)) {
-                            return;
+                        if !who.is_empty() && b == Some(0) {
+                            app.agent_sentence(words(&["allow", "agent", &who, "to", "write", &a.home]));
                         }
-                        let sentence = if b == Some(0) {
-                            words(&["allow", "agent", &who, "to", "write", &a.home])
-                        } else {
-                            words(&["allow", "agent", &who, "to", "observe", "agent", &name])
-                        };
-                        app.agent_sentence(sentence);
                     },
                 );
             }
@@ -467,13 +444,8 @@ impl App {
                 });
             }
             A::Forbid(i) => {
-                let Some(who) = a.watchers.get(i).cloned() else { return };
-                let w = if who.administers {
-                    words(&["forbid", "agent", &who.name, "to", "read", &a.home])
-                } else {
-                    words(&["forbid", "agent", &who.name, "to", "observe", "agent", &name])
-                };
-                self.agent_sentence(w);
+                let Some(who) = a.administrators.get(i).cloned() else { return };
+                self.agent_sentence(words(&["forbid", "agent", &who, "to", "read", &a.home]));
             }
             A::TakeBack(i) => {
                 let Some((path, _, _)) = a.grants.get(i).cloned() else { return };
@@ -522,20 +494,16 @@ mod tests {
     fn parses_ctx_fences_list() {
         let agent = |name: &str, more: &str| {
             format!(
-                r#"{{"name":"{name}","kind":"agent","full_name":"","uid":601,"home":"/Users/{name}","state":"active","colour":null,"limits":{{"memory":"8G","swap":null,"disk":null,"processes":50,"cpu_weight":null}},"spaces":{{"research":"write"}},"projects":{{}},"manages":[],"warnings":[],{more}}}"#
+                r#"{{"name":"{name}","kind":"agent","full_name":"","uid":601,"home":"/Users/{name}","state":"active","colour":null,"limits":{{"memory":"8G","swap":null,"disk":null,"processes":50,"cpu_weight":null}},"spaces":{{"research":"write"}},"projects":{{}},"groups":["ctx-agents"],"hired_by":null,"warnings":[],{more}}}"#
             )
         };
-        let mail = agent(
-            "mail",
-            r##""observers":["boss","eye"],"grants":[{"path":"/Users/c/x","write":false,"holds":true}]"##,
-        );
-        let boss = agent("boss", r#""observers":[],"grants":[{"path":"/Users/mail","write":true,"holds":true}]"#);
-        let you = agent("c", r#""observers":[],"grants":[]"#).replace(r#""kind":"agent""#, r#""kind":"human""#);
+        let mail = agent("mail", r##""grants":[{"path":"/Users/c/x","write":false,"holds":true}]"##);
+        let boss = agent("boss", r#""grants":[{"path":"/Users/mail","write":true,"holds":true}]"#);
+        let you = agent("c", r#""grants":[]"#).replace(r#""kind":"agent""#, r#""kind":"human""#);
         let a = parse(&format!(r#"{{"schema":1,"agents":[{mail},{boss},{you}]}}"#));
         assert_eq!(a.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["mail", "boss"], "people aren't agents");
         assert_eq!((a[0].memory.as_deref(), a[0].processes), (Some("8G"), Some(50)));
-        let w = |name: &str, administers| Watcher { name: name.into(), administers };
-        assert_eq!(a[0].watchers, [w("boss", true), w("eye", false)]);
+        assert_eq!(a[0].administrators, ["boss"]);
         assert_eq!(a[0].grants, [("/Users/c/x".to_string(), false, true)]);
         assert_eq!(a[0].spaces, [("research".to_string(), true)]);
     }
