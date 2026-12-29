@@ -463,7 +463,7 @@ pub fn launched() {
         loaded,
         config_path: paths.config.clone(),
         themes_dir,
-        list: TabList { windows: Vec::new(), unanswered: Vec::new() },
+        list: TabList { windows: Vec::new() },
         wins: BTreeMap::new(),
         views: HashMap::new(),
         state,

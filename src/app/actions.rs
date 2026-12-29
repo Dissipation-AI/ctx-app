@@ -778,13 +778,7 @@ impl App {
                 // Each server's hits as they come, the newest first.
                 self.request_all(&format!("ctx find \"{text}\""), r, move |a, r| {
                     if let Some(p) = a.wins.get_mut(&w).and_then(|x| x.panel.as_mut()) {
-                        let nothing = || FindResults {
-                            text: text.clone(),
-                            hits: Vec::new(),
-                            total: 0,
-                            note: None,
-                            unanswered: Vec::new(),
-                        };
+                        let nothing = || FindResults { text: text.clone(), hits: Vec::new(), total: 0, note: None };
                         if !std::mem::take(&mut p.searching) && p.found.as_ref().is_none_or(|f| f.text != text) {
                             // An answer to a search since replaced.
                             return;
