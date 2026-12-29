@@ -437,7 +437,6 @@ mod tests {
                     "unread_lines": 0, "columns": 80, "rows": 24, "shell_integration": true,
                     "permissions_of": null, "remote_host": null, "remote_command": null, "remote_name": null,
                     "parent": null }] }],
-                "unanswered": [],
             }))
             .unwrap();
             encode(&StreamOut::TabsChanged(l)).unwrap()

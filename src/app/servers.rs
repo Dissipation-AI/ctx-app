@@ -115,7 +115,7 @@ pub fn tab_words(id: u64) -> String {
 
 /// A server's list as the app keeps it: every tab by place id, owned by the server's account.
 fn listed(uid: u32, name: &str, l: &TabList) -> Vec<TabInfo> {
-    let l = peer::cleaned(l).unwrap_or(TabList { windows: Vec::new(), unanswered: Vec::new() });
+    let l = peer::cleaned(l).unwrap_or(TabList { windows: Vec::new() });
     let short = |s: &mut String, n: usize| {
         if let Some((i, _)) = s.char_indices().nth(n) {
             s.truncate(i);
@@ -478,14 +478,14 @@ mod tests {
             tabs: tabs.iter().map(|n| tab(*n, number)).collect(),
             places,
         };
-        TabList { windows: vec![w(1, &[4, 5], vec![4, p(4), 5]), w(2, &[], vec![p(9)])], unanswered: Vec::new() }
+        TabList { windows: vec![w(1, &[4, 5], vec![4, p(4), 5]), w(2, &[], vec![p(9)])] }
     }
 
     #[test]
     fn agents_tabs_take_their_places() {
         let of = |n: &[u64]| {
             let w = WindowInfo { number: 7, name: None, tabs: n.iter().map(|n| tab(*n, 7)).collect(), places: vec![] };
-            listed(616, "b", &TabList { windows: vec![w], unanswered: vec![] })
+            listed(616, "b", &TabList { windows: vec![w] })
         };
         let p = |n| peer::place(616, n).unwrap();
         // The same number in two servers is two tabs.
@@ -510,7 +510,7 @@ mod tests {
         t.owner = Some("you".into());
         t.parent = Some(4);
         let w = WindowInfo { number: 1, name: None, tabs: vec![t], places: vec![4] };
-        let l = listed(616, "b", &TabList { windows: vec![w], unanswered: vec![] });
+        let l = listed(616, "b", &TabList { windows: vec![w] });
         let n = l[0].name.as_deref().unwrap();
         assert!(n.chars().count() <= 300 && !n.contains(['\u{202e}', '\x1b']), "{n}");
         assert_eq!(l[0].owner.as_deref(), Some("b"));
