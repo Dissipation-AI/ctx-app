@@ -625,17 +625,19 @@ fn agents(items: &mut Vec<Item>, p: &Panel, body: Rect, ctx: &Ctx) {
         text(items, Rect::new(x, *y, w, 18.0), Font::Bold, title.to_string(), col.text);
         *y += 24.0;
     };
-    section(items, &mut y, "Who may use its tabs");
-    if a.watchers.is_empty() {
-        text(items, Rect::new(x, y, w, 18.0), Font::Label, "You and the agent itself.", col.dim);
+    section(items, &mut y, "Who else may change its home");
+    if a.administrators.is_empty() {
+        text(
+            items,
+            Rect::new(x, y, w, 18.0),
+            Font::Label,
+            "Nobody but the agent. Its tabs are yours and its own.",
+            col.dim,
+        );
         y += 24.0;
     }
-    for (i, who) in a.watchers.iter().enumerate() {
-        let what = if who.administers {
-            format!("{} administers it: reads and writes its home, sees and drives its tabs", who.name)
-        } else {
-            format!("{} observes it: sees its tabs", who.name)
-        };
+    for (i, who) in a.administrators.iter().enumerate() {
+        let what = format!("{who} reads and writes its home");
         text(items, Rect::new(x, y + 3.0, w - 110.0, 18.0), Font::Label, what, col.text);
         let act = AgentAct::Forbid(i);
         button(items, ctx, x + w - 90.0, y, "Take away", false, hov(act), PanelHit::Act(act));
@@ -740,7 +742,7 @@ fn details_height(a: &super::agents::Agent) -> f64 {
         + 30.0
         + 40.0
         + 24.0
-        + rows(a.watchers.len())
+        + rows(a.administrators.len())
         + 6.0
         + 24.0
         + rows(a.grants.len())

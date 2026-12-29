@@ -138,7 +138,7 @@ impl Client {
         let wrong = |e: io::Error| NoLink::Wrong(e.to_string());
         let mut restarted = false;
         loop {
-            let (mut stream, _) = peer::connect(a)?;
+            let mut stream = peer::connect(a)?;
             stream.set_read_timeout(Some(peer::ANSWER_WITHIN)).map_err(wrong)?;
             // One that doesn't read must not stop this from writing to the others.
             stream.set_write_timeout(Some(Duration::from_secs(1))).map_err(wrong)?;
