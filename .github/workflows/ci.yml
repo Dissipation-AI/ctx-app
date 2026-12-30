@@ -102,3 +102,22 @@ jobs:
           (cd "$RUNNER_TEMP/side/ctx" && cargo build --release)
           CTX_BIN=$RUNNER_TEMP/side/ctx/target/release/ctx cargo xtask bundle
           "$RUNNER_TEMP/side/ctx/scripts/update-e2e.sh"
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: X11, fontconfig, and zsh for a test
+        run: sudo apt-get update -q && sudo apt-get install -qy libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxkbcommon-x11-dev libfontconfig-dev zsh
+
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: It builds on Linux, and its unit tests pass
+        run: |
+          cargo build
+          cargo test --lib --bins
