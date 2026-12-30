@@ -1,5 +1,5 @@
 //! First run: register the `ctx` server as a LaunchAgent (`SMAppService.agent`) and offer to
-//! install the `ctx` and `bro` command-line tools (symlinks into the bundle). CTX.app asks for no
+//! install the `ctx` command (a symlink into the bundle). CTX.app asks for no
 //! privacy permissions; the server and its tabs have their own identity (see the ctx spec).
 
 use objc2_foundation::NSString;
@@ -17,7 +17,7 @@ pub fn bundle() -> Option<PathBuf> {
     (macos.file_name()? == "MacOS" && app.extension()? == "app").then(|| app.to_path_buf())
 }
 
-/// A bundled tool (`ctx`, `bro`).
+/// A tool in the bundle.
 fn bundled(tool: &str) -> Option<PathBuf> {
     let p = bundle()?.join("Contents/Resources/bin").join(tool);
     p.exists().then_some(p)
@@ -249,7 +249,7 @@ pub fn start_server() {
     }
 }
 
-/// The folder to link tools into: `/usr/local/bin` when it's writable, else `~/.local/bin`.
+/// The folder to link `ctx` into: `/usr/local/bin` when it's writable, else `~/.local/bin`.
 fn link_dir() -> PathBuf {
     let usr = Path::new("/usr/local/bin");
     let writable = usr.is_dir()
@@ -260,21 +260,17 @@ fn link_dir() -> PathBuf {
     if writable { usr.to_path_buf() } else { PathBuf::from(crate::client::home()).join(".local/bin") }
 }
 
-/// Link the bundled tools that aren't installed. Returns what was done, for the person.
-fn install_tools(tools: &[(&str, PathBuf)]) -> Result<String, String> {
+/// Link the bundled `ctx`. Returns what was done, for the person.
+fn install_ctx(src: &Path) -> Result<String, String> {
     let dir = link_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
-    let mut done = Vec::new();
-    for (name, src) in tools {
-        let dst = dir.join(name);
-        let _ = std::fs::remove_file(&dst);
-        std::os::unix::fs::symlink(src, &dst).map_err(|e| format!("Couldn't link {}: {e}", dst.display()))?;
-        done.push(dst.display().to_string());
-    }
-    let mut msg = format!("Installed {}.", done.join(" and "));
+    let dst = dir.join("ctx");
+    let _ = std::fs::remove_file(&dst);
+    std::os::unix::fs::symlink(src, &dst).map_err(|e| format!("Couldn't link {}: {e}", dst.display()))?;
+    let mut msg = format!("Installed {}.", dst.display());
     let on_path = std::env::var("PATH").unwrap_or_default().split(':').any(|p| Path::new(p) == dir);
     if !on_path && dir.ends_with(".local/bin") {
-        msg.push_str(" Add ~/.local/bin to your PATH to use them in other terminals.");
+        msg.push_str(" Add ~/.local/bin to your PATH to use it in other terminals.");
     }
     Ok(msg)
 }
@@ -291,27 +287,19 @@ pub fn first_run_then(then: impl FnOnce() + 'static) {
         }
         let set_up = super::super::with_app(|a| a.state.set_up).unwrap_or(true);
         if !set_up {
-            let missing: Vec<(&str, PathBuf)> = ["ctx", "bro"]
-                .into_iter()
-                .filter(|t| installed(t).is_none())
-                .filter_map(|t| bundled(t).map(|p| (t, p)))
-                .collect();
-            if !missing.is_empty() {
-                let names: Vec<&str> = missing.iter().map(|(n, _)| *n).collect();
+            if installed("ctx").is_none()
+                && let Some(ctx) = bundled("ctx")
+            {
                 let q = format!(
-                    "CTX includes the {} command{}. Linking {} into {} lets you and your agents use {} in any terminal.",
-                    names.join(" and "),
-                    if names.len() == 1 { "" } else { "s" },
-                    if names.len() == 1 { "it" } else { "them" },
-                    link_dir().display(),
-                    if names.len() == 1 { "it" } else { "them" }
+                    "CTX includes the ctx command. Linking it into {} lets you and your agents use it in any terminal.",
+                    link_dir().display()
                 );
                 super::super::later(move |app| {
                     app.banner(q, &["Install"], false, move |app, b| {
                         if b == Some(0) {
-                            match install_tools(&missing) {
+                            match install_ctx(&ctx) {
                                 Ok(m) => app.banner(m, &[], false, |_, _| {}),
-                                Err(e) => app.alert("Couldn't install the command-line tools", &e),
+                                Err(e) => app.alert("Couldn't install the ctx command", &e),
                             }
                         }
                     })

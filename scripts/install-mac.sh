@@ -95,7 +95,7 @@ done
 # The links into CTX.app stay good across a reinstall at the same place, so they're kept (no
 # offer to install them again), unless this uninstalls or starts over as a first run.
 if [ $install = 0 ] || [ $first_run = 1 ]; then
-    for link in /usr/local/bin/ctx /usr/local/bin/bro "$HOME/.local/bin/ctx" "$HOME/.local/bin/bro"; do
+    for link in /usr/local/bin/ctx "$HOME/.local/bin/ctx"; do
         if [ -L "$link" ] && readlink "$link" | grep -q 'CTX.app/'; then
             rm -f "$link" && echo "removed $link"
         fi

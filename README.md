@@ -15,13 +15,13 @@ git clone https://github.com/Dissipation-AI/ctx.git ../ctx
 
 ```sh
 cargo build --release          # target/release/CTX (run it directly while developing)
-cargo xtask bundle             # target/CTX.app with ctx, ctx-launch and bro inside, signed ad hoc
+cargo xtask bundle             # target/CTX.app with ctx and ctx-launch inside, signed ad hoc
 CTX_SIGN_IDENTITY="Developer ID Application: …" CTX_NOTARY_PROFILE=<notarytool profile> cargo xtask bundle
 ```
 
 A development build finds `ctx` next to it (`../ctx/target/…`) and starts the server through
 launchd the same way the command line does. The bundled app registers the server with
-`SMAppService` and offers to link `ctx` and `bro` into your PATH the first time it runs.
+`SMAppService` and offers to link `ctx` into your PATH the first time it runs.
 
 To update an installed CTX.app, together with `ctx` and the root helper, to the newest versions that
 passed CI:
