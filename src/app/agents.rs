@@ -1,6 +1,6 @@
-//! Agents in the app: the list (from `ctx-fence list agents as json`), their colours, and running
-//! `ctx-fence` sentences about them. The app never changes accounts or permissions itself: every
-//! change is a sentence run as you, so ctx-fence is the one place the rules live.
+//! Agents in the app: the list (from `fence list agents as json`), their colours, and running
+//! `fence` sentences about them. The app never changes accounts or permissions itself: every
+//! change is a sentence run as you, so fence is the one place the rules live.
 
 use super::{App, plat, with_app};
 use crate::render::Rgb;
@@ -13,14 +13,14 @@ pub struct Agent {
     pub full_name: String,
     pub home: String,
     pub locked: bool,
-    /// The colour in ctx-fence's record, if set.
+    /// The colour in fence's record, if set.
     pub colour: Option<String>,
     /// Other agents that may write its home.
     pub administrators: Vec<String>,
     /// Paths of yours it was given: (path, it may write, the OS still has it so).
     pub grants: Vec<(String, bool, bool)>,
     pub warnings: Vec<String>,
-    /// As ctx-fence spells it: `8G`.
+    /// As fence spells it: `8G`.
     pub memory: Option<String>,
     pub processes: Option<u64>,
     /// The spaces it's in, and whether it may write there.
@@ -36,7 +36,7 @@ pub struct Agents {
     pub error: Option<String>,
 }
 
-/// Parse `ctx-fence list agents as json`.
+/// Parse `fence list agents as json`.
 pub fn parse(json: &str) -> Vec<Agent> {
     #[derive(serde::Deserialize)]
     struct List {
@@ -125,16 +125,10 @@ fn program(name: &str) -> Option<std::path::PathBuf> {
     if name == "ctx" {
         return plat::install::ctx_program();
     }
-    // A build of ctx being tested (`CTX_BIN`) comes with its own ctx-fence.
-    let tested = std::env::var_os("CTX_BIN").and_then(|p| Some(std::path::Path::new(&p).parent()?.to_path_buf()));
-    tested
-        .into_iter()
-        .chain(["/usr/local/bin", "/usr/bin"].map(Into::into))
-        .map(|d: std::path::PathBuf| d.join(name))
-        .find(|p| p.exists())
+    ["/usr/local/bin", "/usr/bin"].map(|d| std::path::Path::new(d).join(name)).into_iter().find(|p| p.exists())
 }
 
-/// Run a sentence of `ctx` or `ctx-fence` as you, off the main thread; `then` gets (succeeded,
+/// Run a sentence of `ctx` or `fence` as you, off the main thread; `then` gets (succeeded,
 /// stdout, stderr).
 pub fn run(
     name: &'static str,
@@ -158,7 +152,10 @@ pub fn run(
                     )
                 })
                 .unwrap_or_else(|e| (false, String::new(), format!("couldn't run {name}: {e}"))),
-            None => (false, String::new(), format!("{name} isn't installed (ctx's scripts/install.sh does it).")),
+            None if name == "ctx" => {
+                (false, String::new(), "ctx isn't installed (its scripts/install.sh does it).".into())
+            }
+            None => (false, String::new(), format!("{name}, which keeps agents' accounts, isn't installed.")),
         };
         plat::post_from_any_thread(Box::new(move || {
             let then = then;
@@ -179,7 +176,7 @@ impl App {
             return;
         }
         self.agents.loading = true;
-        run("ctx-fence", words(&["list", "agents", "as", "json"]), None, |app, ok, out, err| {
+        run("fence", words(&["list", "agents", "as", "json"]), None, |app, ok, out, err| {
             app.agents.loading = false;
             app.agents.at = Some(Instant::now());
             app.agents.error = (!ok).then(|| err.trim().to_string());
@@ -207,11 +204,11 @@ impl App {
 
     /// Run a sentence about agents and show what it says; then refresh the list.
     pub fn agent_sentence(&mut self, args: Vec<String>) {
-        run("ctx-fence", args, None, |app, ok, out, err| {
+        run("fence", args, None, |app, ok, out, err| {
             if !ok {
                 app.error(err.trim());
             } else if !out.trim().is_empty() {
-                app.alert("ctx-fence", out.trim());
+                app.alert("fence", out.trim());
             }
             app.refresh_agents(true);
         });
@@ -220,10 +217,10 @@ impl App {
     /// Add `agent` to `space`, making the space first if there isn't one (making one that
     /// exists fails harmlessly; if making it failed for another reason, adding says so).
     pub fn join_space(&mut self, agent: String, space: String) {
-        run("ctx-fence", words(&["make", "space", &space]), None, move |_, _, _, made_err| {
+        run("fence", words(&["make", "space", &space]), None, move |_, _, _, made_err| {
             let made_err = made_err.trim().to_string();
             let join = words(&["allow", "agent", &agent, "to", "write", "space", &space]);
-            run("ctx-fence", join, None, move |app, ok, out, err| {
+            run("fence", join, None, move |app, ok, out, err| {
                 if !ok {
                     let mut msg = err.trim().to_string();
                     if !made_err.is_empty() {
@@ -231,7 +228,7 @@ impl App {
                     }
                     app.error(&msg);
                 } else if !out.trim().is_empty() {
-                    app.alert("ctx-fence", out.trim());
+                    app.alert("fence", out.trim());
                 }
                 app.refresh_agents(true);
             });
@@ -476,7 +473,7 @@ impl App {
         }
     }
 
-    /// Set both limits: a `ctx-fence limit` sentence replaces all of an agent's.
+    /// Set both limits: a `fence limit` sentence replaces all of an agent's.
     fn limit(&mut self, name: &str, memory: Option<String>, processes: Option<u64>) {
         let parts = [memory.map(|m| format!("{m} of memory")), processes.map(|n| format!("{n} processes"))];
         let limits = parts.into_iter().flatten().collect::<Vec<_>>().join(" and ");
@@ -491,7 +488,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_ctx_fences_list() {
+    fn parses_fences_list() {
         let agent = |name: &str, more: &str| {
             format!(
                 r#"{{"name":"{name}","kind":"agent","full_name":"","uid":601,"home":"/Users/{name}","state":"active","colour":null,"limits":{{"memory":"8G","swap":null,"disk":null,"processes":50,"cpu_weight":null}},"spaces":{{"research":"write"}},"projects":{{}},"groups":["ctx-agents"],"hired_by":null,"warnings":[],{more}}}"#

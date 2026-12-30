@@ -4,7 +4,7 @@
 //! them, as a tree you can rearrange by dragging).
 //!
 //! Agents lists agents' accounts, what each may reach, and edits their instructions; every change
-//! there is a `ctx-fence` sentence.
+//! there is a `fence` sentence.
 //!
 //! A panel is laid out as a list of [`Item`]s (a rectangle, how to draw it, and what clicking it
 //! does), so drawing and hit-testing can't disagree.
