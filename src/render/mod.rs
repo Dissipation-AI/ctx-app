@@ -8,8 +8,8 @@
 //! through [`Canvas`]; only fonts, glyphs and the buffer differ per platform. Only rows that
 //! changed are redrawn.
 
+use crate::format::{CellStyle, CursorShape};
 use crate::text::Row;
-use ctx_protocol::{CellStyle, CursorShape};
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -494,7 +494,7 @@ pub fn emoji_presentation(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctx_protocol::StyledRun;
+    use crate::format::StyledRun;
 
     pub fn tile<'a>(fonts: Rc<Fonts>, rows: Vec<(&'a Row, bool)>, w: f64, h: f64) -> TileFrame<'a> {
         TileFrame {

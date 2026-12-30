@@ -12,10 +12,10 @@
 use super::chrome::{ChromeFonts, Status};
 use super::servers::tab_words;
 use super::ui::{self, Colors, Field};
+use crate::format::*;
 use crate::layout::Rect;
 use crate::render::{Canvas, Fonts, PathOp, Rgb, TileFrame, Trunc, mix};
 use crate::text::Row;
-use ctx_protocol::*;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
@@ -164,7 +164,7 @@ impl Panel {
     /// Closed tabs that pass History's filters, newest first.
     pub fn visible_closed(&self) -> Vec<&ClosedTab> {
         let words: Vec<String> = self.field.text.to_lowercase().split_whitespace().map(str::to_string).collect();
-        let now = ctx_protocol::time::now_ms();
+        let now = crate::time::now_ms();
         self.closed
             .iter()
             .filter(|t| match self.who {
@@ -173,7 +173,7 @@ impl Panel {
                 Who::Agents => t.opened_by != "you",
             })
             .filter(|t| {
-                let age = ctx_protocol::time::parse_iso(&t.closed_at).map(|ms| now - ms).unwrap_or(0);
+                let age = crate::time::parse_iso(&t.closed_at).map(|ms| now - ms).unwrap_or(0);
                 let day = 86_400_000;
                 match self.when {
                     When::Any => true,
@@ -205,8 +205,8 @@ fn history_matches(t: &ClosedTab, words: &[String]) -> bool {
 
 /// "12s ago", "3m ago", "2h ago", or a date.
 pub fn ago(iso: &str) -> String {
-    let Some(ms) = ctx_protocol::time::parse_iso(iso) else { return iso.to_string() };
-    let s = ((ctx_protocol::time::now_ms() - ms) / 1000).max(0);
+    let Some(ms) = crate::time::parse_iso(iso) else { return iso.to_string() };
+    let s = ((crate::time::now_ms() - ms) / 1000).max(0);
     match s {
         0..=59 => format!("{s}s ago"),
         60..=3599 => format!("{}m ago", s / 60),
@@ -250,7 +250,7 @@ pub fn record_rows(rec: &CommandOutputs, palette: &[[u8; 3]; 256]) -> Vec<Row> {
         let events: Vec<u64> = c.events.iter().map(|e| e.line).collect();
         for (i, line) in c.output.iter().enumerate() {
             rows.push(Row {
-                runs: ctx_protocol::sgr::runs(line, palette),
+                runs: crate::sgr::runs(line, palette),
                 wraps: false,
                 event: events.contains(&(i as u64)),
                 links: Vec::new(),
@@ -1334,7 +1334,6 @@ mod tests {
             name: Some(name.into()),
             folder: "/code/site".into(),
             opened_by: by.into(),
-            opened_at: closed_at.into(),
             closed_at: closed_at.into(),
             ended: "closed".into(),
             commands: 3,
@@ -1344,8 +1343,8 @@ mod tests {
     #[test]
     fn history_filters() {
         let mut p = Panel::new(Kind::History);
-        let now = ctx_protocol::time::now_ms();
-        let iso = |ms: i64| ctx_protocol::time::iso_utc(ms);
+        let now = crate::time::now_ms();
+        let iso = |ms: i64| crate::time::iso_utc(ms);
         p.closed = vec![
             closed(1, "deploy", "you", &iso(now - 3_600_000)),
             closed(2, "auth refactor", "claude (pid 9)", &iso(now - 3 * 86_400_000)),

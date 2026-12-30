@@ -5,19 +5,14 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-/// The `ctx` program: `CTX_BIN`, next to this program, a checkout next to this one, or `PATH`.
+/// The `ctx` program: `CTX_BIN`, next to this program, or on `PATH`.
 pub fn ctx_program() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("CTX_BIN").map(PathBuf::from).filter(|p| p.exists()) {
+    if let Some(p) = std::env::var_os("CTX_BIN").filter(|p| !p.is_empty()).map(PathBuf::from) {
         return Some(p);
     }
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let mut candidates = vec![dir.join("ctx")];
-    for up in [dir.join("../../../ctx/target/release/ctx"), dir.join("../../../ctx/target/debug/ctx")] {
-        candidates.push(up);
-    }
-    if let Some(p) = candidates.into_iter().find(|p| p.exists()) {
-        return Some(p);
+    let beside = std::env::current_exe().ok().map(|p| p.with_file_name("ctx")).filter(|p| p.exists());
+    if beside.is_some() {
+        return beside;
     }
     std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).map(|d| d.join("ctx")).collect::<Vec<_>>())
@@ -31,7 +26,7 @@ pub fn start_server() {
         eprintln!("CTX: couldn't find the ctx program (set CTX_BIN)");
         return;
     };
-    let log = crate::client::paths().data.join("server.log");
+    let log = crate::client::data().join("server.log");
     if let Some(d) = log.parent() {
         let _ = std::fs::create_dir_all(d);
     }

@@ -1,30 +1,22 @@
-//! A connection to a `ctx` server: yours, or an agent's. One socket each: requests and input go
-//! out from the main thread; a reader thread decodes what comes back (screen updates, tab list
-//! changes, replies) and wakes the main thread. Replies are matched to requests by id.
-//!
-//! An agent's server is the agent's to control, so nothing it sends is trusted: a message that
-//! can't be right ends that connection, and one that stops reading or answering loses it.
+//! A `ctx view as json`, the program that shows one account's tabs: yours, or an agent's
+//! (ctx's docs/view.md). Requests and input go to it a line each; a reader thread takes what comes
+//! back (screens, tab lists, replies) and wakes the main thread. Replies are matched to requests
+//! by id. ctx speaks to its server, and checks what another account's server says.
 
-use ctx_protocol::config::Paths;
-use ctx_protocol::peer::{self, Account, NoLink};
-use ctx_protocol::*;
+use crate::format::{Account, Asked, FORMAT, Line, News, Output, Request, Response};
+use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{self, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const RESTART_MAGIC: &[u8] = b"ctx: restart the server";
-
-/// Something from the server for the main thread.
+/// Something for the main thread.
 #[derive(Debug)]
 pub enum Event {
-    Stream(StreamOut),
-    /// Another account's tab hands this something to open or copy, a file as an open descriptor.
-    Hand(u64, Handed, Option<OwnedFd>),
+    News(News),
     /// The reply to a request sent with [`Client::send`], by its id.
     Reply(u64, Response),
     Disconnected(String),
@@ -33,419 +25,302 @@ pub enum Event {
 enum Waiter {
     Wait(Sender<Response>),
     Id(u64),
-    Ignore,
 }
+
+type Pending = Arc<Mutex<HashMap<u64, (Asked, Waiter)>>>;
+
+/// Lines waiting to be read by ctx, or events by the main thread. ctx reads at once and sends a
+/// tab's newest screen, so more than this means something is stuck.
+const MOST_WAITING: usize = 1024;
 
 pub struct Client {
-    /// Also written by the threads that answer [`Event::Hand`].
-    writer: Arc<Mutex<UnixStream>>,
+    to: SyncSender<Vec<u8>>,
+    child: Arc<Mutex<Child>>,
     /// How long an answer may take that this waits for.
     patience: Duration,
-    pending: Arc<Mutex<HashMap<u64, Waiter>>>,
+    pending: Pending,
     next_id: u64,
-}
-
-/// Where the server's socket lives: the same folder the server picks (see ctx's `sys.rs`).
-#[cfg(not(target_os = "macos"))]
-pub fn user_temp_dir() -> PathBuf {
-    match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => std::env::temp_dir(),
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub fn user_temp_dir() -> PathBuf {
-    let mut buf = vec![0u8; 1024];
-    // SAFETY: buf is valid for its length; confstr writes at most that many bytes.
-    let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr().cast(), buf.len()) };
-    if n > 0 && n <= buf.len() {
-        buf.truncate(n - 1);
-        return PathBuf::from(String::from_utf8_lossy(&buf).into_owned());
-    }
-    std::env::temp_dir()
 }
 
 pub fn home() -> String {
     std::env::var("HOME").unwrap_or_else(|_| "/".into())
 }
 
-pub fn paths() -> Paths {
-    // SAFETY: getuid has no preconditions.
-    let uid = unsafe { libc::getuid() };
-    Paths::resolve(user_temp_dir(), uid, &home())
+/// Whether this is a trial or a test: everything is then under `CTX_HOME`.
+pub fn is_trial() -> bool {
+    std::env::var_os("CTX_HOME").is_some_and(|h| !h.is_empty())
 }
 
-fn hello() -> Hello {
-    Hello {
-        protocol: PROTOCOL_VERSION,
-        client_version: env!("CARGO_PKG_VERSION").into(),
-        kind: ClientKind::App,
-        folder: home(),
-        in_tab: None,
-        declared_name: None,
-        interactive: true,
+/// The folder for this app's own files, beside ctx's.
+pub fn data() -> PathBuf {
+    match std::env::var_os("CTX_HOME").filter(|h| !h.is_empty()) {
+        Some(h) => PathBuf::from(h).join("data"),
+        None => PathBuf::from(home()).join("Library/Application Support/ctx"),
     }
 }
 
-/// Why connecting failed, in words for the person.
+const UPDATE: &str = "Put them on versions that work together, in a terminal: sudo ctx update";
+
+/// The `ctx` to run, or that there's none.
+pub fn ctx() -> Result<PathBuf, String> {
+    crate::app::plat::install::ctx_program()
+        .ok_or("CTX needs the ctx command, and there's none on this computer. Get it from https://github.com/Dissipation-AI/ctx".into())
+}
+
+/// What `ctx` answers to a question asked with `as json`.
+pub fn answer(words: &[&str]) -> Result<Value, String> {
+    let ctx = ctx()?;
+    let o = Command::new(&ctx).args(words).stdin(Stdio::null()).output().map_err(|e| no_ctx(&ctx, &e))?;
+    serde_json::from_slice(&o.stdout).map_err(|_| {
+        let said = String::from_utf8_lossy(&o.stderr);
+        format!("ctx {}: {}", words.join(" "), said.trim())
+    })
+}
+
+fn no_ctx(program: &Path, e: &io::Error) -> String {
+    format!("Couldn't run {}: {e}", program.display())
+}
+
+/// What `ctx --version` says.
+pub fn ctx_version() -> Option<String> {
+    let o = Command::new(ctx().ok()?).arg("--version").stdin(Stdio::null()).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// Why there's no view of an account's tabs.
 #[derive(Debug, Clone, PartialEq)]
-pub enum ConnectError {
-    /// No server answers on the socket.
-    NoServer(String),
-    /// The server speaks another protocol version and is busy, so it can't restart by itself.
-    Mismatch(String),
+pub enum NoView {
+    /// No server runs for the account.
+    NotRunning(String),
+    /// The operating system said no.
+    Denied,
+    /// The server is of an older version and busy, so it didn't restart by itself.
+    OlderServer(String),
+    Failed(String),
+}
+
+impl NoView {
+    fn ended(reason: &str, message: String) -> NoView {
+        match reason {
+            "not_running" => NoView::NotRunning(message),
+            "denied" => NoView::Denied,
+            "older_server" => NoView::OlderServer(message),
+            _ => NoView::Failed(message),
+        }
+    }
 }
 
 impl Client {
-    /// Connect and start the reader thread. `wake` is called (from the reader thread) whenever an
-    /// event is queued.
-    pub fn connect(wake: impl Fn() + Send + 'static) -> Result<(Client, Receiver<Event>), ConnectError> {
-        let socket = paths().socket();
-        let mut restarted = false;
+    /// A view of your own tabs (`None`) or of an agent's, once it's there. Never starts a server.
+    /// `wake` is called (from the reader thread) whenever an event is queued.
+    pub fn open(of: Option<&Account>, wake: impl Fn() + Send + 'static) -> Result<(Client, Receiver<Event>), NoView> {
+        let ctx = ctx().map_err(NoView::Failed)?;
+        let mut command = Command::new(&ctx);
+        command.arg("view");
+        if let Some(a) = of {
+            command.args(["of", "agent", &a.name]);
+        }
+        command.args(["without", "starting", "as", "json"]);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| NoView::Failed(no_ctx(&ctx, &e)))?;
+        let (Some(mut to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
+            unreachable!("both are piped")
+        };
+        let child = Arc::new(Mutex::new(child));
+        let mut from = BufReader::with_capacity(64 * 1024, from);
+        if let Err(why) = greeting(&mut from) {
+            drop(to);
+            end(&child);
+            return Err(why);
+        }
+
+        let (tx, events) = mpsc::sync_channel(MOST_WAITING);
+        let (lines, waiting) = mpsc::sync_channel::<Vec<u8>>(MOST_WAITING);
+        let pending = Pending::default();
+        let reader = {
+            let (pending, child) = (pending.clone(), child.clone());
+            move || read_loop(from, pending, child, tx, wake)
+        };
+        // Writing on a thread of its own: a ctx that's slow to read never stops the window.
+        let writer = move || {
+            for line in waiting {
+                if to.write_all(&line).is_err() {
+                    return;
+                }
+            }
+        };
+        let thread = |name: &str| std::thread::Builder::new().name(name.into());
+        let started = thread("ctx-view-reader").spawn(reader).and_then(|_| thread("ctx-view-writer").spawn(writer));
+        if let Err(e) = started {
+            end(&child);
+            return Err(NoView::Failed(e.to_string()));
+        }
+        let patience = Duration::from_secs(if of.is_some() { 1 } else { 5 });
+        Ok((Client { to: lines, child, patience, pending, next_id: 1 }, events))
+    }
+
+    /// Your own tabs, waiting for the server to answer (it's starting, or starting again).
+    pub fn open_within(
+        limit: Duration,
+        wake: impl Fn() + Clone + Send + 'static,
+    ) -> Result<(Client, Receiver<Event>), NoView> {
+        let start = Instant::now();
         loop {
-            let mut stream = UnixStream::connect(&socket)
-                .map_err(|e| ConnectError::NoServer(format!("No ctx server at {}: {e}", socket.display())))?;
-            write_message(&mut stream, &hello()).map_err(|e| ConnectError::NoServer(e.to_string()))?;
-            match read_message::<Welcome>(&mut stream).map_err(|e| ConnectError::NoServer(e.to_string()))? {
-                Some(Welcome::Accepted { .. }) => {
-                    let (tx, rx) = mpsc::channel();
-                    let client = Client::over(stream, false, move |e| tx.send(e).is_ok(), wake)
-                        .map_err(|e| ConnectError::NoServer(e.to_string()))?;
-                    return Ok((client, rx));
-                }
-                Some(Welcome::VersionMismatch { busy_tabs, server_protocol, .. }) => {
-                    // (A newer server would come back as the same newer server.)
-                    if busy_tabs.is_empty() && !restarted && server_protocol < PROTOCOL_VERSION {
-                        let mut frame = (RESTART_MAGIC.len() as u32).to_le_bytes().to_vec();
-                        frame.extend_from_slice(RESTART_MAGIC);
-                        let _ = stream.write_all(&frame);
-                        drop(stream);
-                        restarted = true;
-                        wait_for_server(Duration::from_secs(5));
-                        continue;
-                    }
-                    return Err(ConnectError::Mismatch(mismatch_message(server_protocol, &busy_tabs)));
-                }
-                None => return Err(ConnectError::NoServer("The ctx server closed the connection.".into())),
+            match Client::open(None, wake.clone()) {
+                Err(NoView::NotRunning(_)) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(100)),
+                r => return r,
             }
         }
     }
 
-    /// Connect to the running server of another account, off the main thread. An older server with
-    /// nothing running in it starts again as this version.
-    pub fn connect_to(a: &Account, wake: impl Fn() + Send + 'static) -> Result<(Client, Receiver<Event>), NoLink> {
-        let wrong = |e: io::Error| NoLink::Wrong(e.to_string());
-        let mut restarted = false;
-        loop {
-            let mut stream = peer::connect(a)?;
-            stream.set_read_timeout(Some(peer::ANSWER_WITHIN)).map_err(wrong)?;
-            // One that doesn't read must not stop this from writing to the others.
-            stream.set_write_timeout(Some(Duration::from_secs(1))).map_err(wrong)?;
-            write_message(&mut stream, &hello()).map_err(wrong)?;
-            match read_message::<Welcome>(&mut stream).map_err(wrong)? {
-                Some(Welcome::Accepted { .. }) => {
-                    stream.set_read_timeout(None).map_err(wrong)?;
-                    // A bounded queue: a server that floods waits instead of filling memory.
-                    let (tx, rx): (SyncSender<Event>, _) = mpsc::sync_channel(1024);
-                    let client = Client::over(stream, true, move |e| tx.send(e).is_ok(), wake).map_err(wrong)?;
-                    return Ok((client, rx));
-                }
-                Some(Welcome::VersionMismatch { busy_tabs, server_protocol, .. }) => {
-                    if !busy_tabs.is_empty() || restarted || server_protocol >= PROTOCOL_VERSION {
-                        return Err(NoLink::Wrong(format!(
-                            "it's another version (protocol {server_protocol}; CTX speaks {PROTOCOL_VERSION})"
-                        )));
-                    }
-                    let mut frame = (RESTART_MAGIC.len() as u32).to_le_bytes().to_vec();
-                    frame.extend_from_slice(RESTART_MAGIC);
-                    let _ = stream.write_all(&frame);
-                    restarted = true;
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                None => return Err(NoLink::Wrong("it closed the connection".into())),
-            }
-        }
-    }
-
-    fn over(
-        stream: UnixStream,
-        theirs: bool,
-        emit: impl Fn(Event) -> bool + Send + 'static,
-        wake: impl Fn() + Send + 'static,
-    ) -> io::Result<Client> {
-        let reader = stream.try_clone()?;
-        let pending: Arc<Mutex<HashMap<u64, Waiter>>> = Arc::default();
-        let p = pending.clone();
-        std::thread::Builder::new()
-            .name("ctx-server-reader".into())
-            .spawn(move || read_loop(reader, theirs, p, emit, wake))?;
-        let patience = Duration::from_secs(if theirs { 1 } else { 5 });
-        Ok(Client { writer: Arc::new(Mutex::new(stream)), patience, pending, next_id: 1 })
-    }
-
-    fn write(&mut self, msg: &StreamIn) -> io::Result<()> {
-        let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let r = write_message(&mut *w, msg);
-        if r.is_err() {
-            // Perhaps half a message went out: nothing after it would be understood. (The reader
-            // thread notices, and says the server is gone.)
-            let _ = w.shutdown(std::net::Shutdown::Both);
-        }
-        r
-    }
-
-    /// Do what another account's tab hands over, on a thread (opening something can take a while),
-    /// and tell its server how it went.
-    pub fn take(&self, from: String, id: u64, what: Handed, file: Option<OwnedFd>) {
-        let to = self.writer.clone();
-        std::thread::spawn(move || {
-            let result = viewer::take(&what, file, &from, &paths().runtime);
-            let _ = write_message(&mut *to.lock().unwrap_or_else(|e| e.into_inner()), &StreamIn::Handed { id, result });
-        });
-    }
-
-    /// Send a request under a fresh id, registering how its reply is handled first.
-    fn send_with(&mut self, sentence: &str, request: Request, waiter: Waiter) -> Option<u64> {
-        if std::env::var_os("CTX_APP_TRACE").is_some() {
-            eprintln!("-> {request:?}");
-        }
+    /// Send a request, registering how its reply is handled first.
+    fn send_with(&mut self, request: &Request, waiter: Option<Waiter>) -> Option<u64> {
         let id = self.next_id;
         self.next_id += 1;
-        self.pending.lock().unwrap().insert(id, waiter);
-        let msg = StreamIn::Request { id, envelope: Envelope { sentence: sentence.to_string(), request } };
-        if self.write(&msg).is_err() {
+        let mut line = request.line();
+        if let Some(w) = waiter {
+            line["id"] = id.into();
+            self.pending.lock().unwrap().insert(id, (request.asked(), w));
+        }
+        if std::env::var_os("CTX_APP_TRACE").is_some() {
+            eprintln!("-> {line}");
+        }
+        if self.to.try_send(format!("{line}\n").into_bytes()).is_err() {
+            // It's gone, or reads nothing any more. (The reader thread says so.)
             self.pending.lock().unwrap().remove(&id);
+            self.cut();
             return None;
         }
         Some(id)
     }
 
+    /// End it now; the reader thread notices, and says that it's gone.
+    fn cut(&self) {
+        let _ = self.child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+    }
+
     /// Send a request; its reply arrives as [`Event::Reply`] with the returned id.
-    pub fn send(&mut self, sentence: &str, request: Request) -> u64 {
+    pub fn send(&mut self, request: &Request) -> u64 {
         let id = self.next_id;
-        self.send_with(sentence, request, Waiter::Id(id)).unwrap_or(id)
+        self.send_with(request, Some(Waiter::Id(id))).unwrap_or(id)
     }
 
-    /// Send a request whose reply doesn't matter (input, resize, subscriptions).
-    pub fn tell(&mut self, request: Request) {
-        self.send_with("", request, Waiter::Ignore);
+    /// Send a request whose reply doesn't matter (input, sizes, which tabs to watch).
+    pub fn tell(&mut self, request: &Request) {
+        self.send_with(request, None);
     }
 
-    /// Send a request and wait for its reply (scrollback lines, searches: well under a
-    /// millisecond on a local socket).
-    pub fn ask(&mut self, sentence: &str, request: Request) -> Option<Response> {
+    /// Send a request and wait for its reply (scrollback lines, searches: a millisecond or so).
+    pub fn ask(&mut self, request: &Request) -> Option<Response> {
         let (tx, rx) = mpsc::channel();
-        self.send_with(sentence, request, Waiter::Wait(tx))?;
+        self.send_with(request, Some(Waiter::Wait(tx)))?;
         let r = rx.recv_timeout(self.patience).ok();
         if r.is_none() && self.patience < Duration::from_secs(5) {
             // Another account's server that doesn't answer: not again for every line drawn.
-            let _ = self.writer.lock().unwrap_or_else(|e| e.into_inner()).shutdown(std::net::Shutdown::Both);
+            self.cut();
         }
         r
     }
+}
 
-    pub fn input(&mut self, tab: u64, input: AppInput) {
-        self.tell(Request::Input { tab, input });
+/// The other accounts whose tabs you may use.
+pub fn accounts(answer: Response) -> Vec<Account> {
+    match answer {
+        Response::Ok(Output::Accounts(a)) => a,
+        _ => Vec::new(),
+    }
+}
+
+fn end(child: &Mutex<Child>) {
+    let mut c = child.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = c.kill();
+    let _ = c.wait();
+}
+
+/// The next line; `None` when there are no more.
+fn next(from: &mut BufReader<ChildStdout>, text: &mut Vec<u8>) -> io::Result<Option<Line>> {
+    text.clear();
+    if from.read_until(b'\n', text)? == 0 {
+        return Ok(None);
+    }
+    serde_json::from_slice(text).map(Some).map_err(io::Error::from)
+}
+
+/// The first line: a hello in the format this reads, or why there's none.
+fn greeting(from: &mut BufReader<ChildStdout>) -> Result<(), NoView> {
+    match next(from, &mut Vec::new()) {
+        Ok(Some(Line { hello: Some(h), .. })) if h.format == FORMAT => Ok(()),
+        Ok(Some(Line { hello: Some(h), .. })) => Err(NoView::Failed(format!(
+            "This ctx writes format {} for viewers, and CTX reads {FORMAT}. {UPDATE}",
+            h.format
+        ))),
+        Ok(Some(Line { ended: Some(e), .. })) => Err(NoView::ended(&e.reason, e.message)),
+        _ => Err(NoView::Failed(format!("The ctx command is too old for this CTX. {UPDATE}"))),
     }
 }
 
 fn read_loop(
-    stream: UnixStream,
-    theirs: bool,
-    pending: Arc<Mutex<HashMap<u64, Waiter>>>,
-    emit: impl Fn(Event) -> bool,
+    mut from: BufReader<ChildStdout>,
+    pending: Pending,
+    child: Arc<Mutex<Child>>,
+    emit: SyncSender<Event>,
     wake: impl Fn(),
 ) {
-    let end = stream.try_clone();
-    let mut reader = peer::Reader::new(stream);
+    let trace = std::env::var_os("CTX_APP_TRACE").is_some();
+    let mut text = Vec::new();
     let why = loop {
-        let event = match reader.message::<StreamOut>() {
-            Ok(Some(m)) if theirs && wrong_with(&m).is_some() => {
-                break format!("It sent {}.", wrong_with(&m).unwrap_or_default());
-            }
-            Ok(Some(StreamOut::Reply { id, response })) => {
-                if std::env::var_os("CTX_APP_TRACE").is_some() {
-                    eprintln!("<- {id} {}", format!("{response:?}").chars().take(120).collect::<String>());
-                }
-                match pending.lock().unwrap().remove(&id) {
-                    Some(Waiter::Wait(s)) => {
-                        let _ = s.send(response);
-                        continue;
-                    }
-                    Some(Waiter::Id(id)) => Event::Reply(id, response),
-                    Some(Waiter::Ignore) | None => continue,
-                }
-            }
-            Ok(Some(StreamOut::Hand { id, what })) => {
-                let file = matches!(what, Handed::File { .. }).then(|| reader.take_fd()).flatten();
-                Event::Hand(id, what, file)
-            }
-            Ok(Some(other)) => Event::Stream(other),
-            Ok(None) => break "The ctx server closed the connection.".to_string(),
+        let line = match next(&mut from, &mut text) {
+            Ok(Some(l)) => l,
+            Ok(None) => break "ctx view ended.".to_string(),
             Err(e) => break format!("Lost the connection: {e}"),
         };
-        if !emit(event) {
-            return;
+        if trace {
+            eprintln!("<- {}", String::from_utf8_lossy(&text).chars().take(120).collect::<String>());
+        }
+        let event = match line {
+            Line { ended: Some(e), .. } => break e.message,
+            Line { reply: Some(r), .. } => match r.id.and_then(|id| pending.lock().unwrap().remove(&id)) {
+                Some((asked, Waiter::Wait(s))) => {
+                    let _ = s.send(r.read(asked));
+                    continue;
+                }
+                Some((asked, Waiter::Id(id))) => Event::Reply(id, r.read(asked)),
+                None => continue,
+            },
+            other => match other.news() {
+                Some(n) => Event::News(n),
+                None => continue,
+            },
+        };
+        if emit.send(event).is_err() {
+            break String::new();
         }
         wake();
     };
-    if let Ok(s) = end {
-        let _ = s.shutdown(std::net::Shutdown::Both);
-    }
+    end(&child);
     // Whoever waits for an answer needn't any more.
     pending.lock().unwrap().clear();
-    emit(Event::Disconnected(why));
-    wake();
-}
-
-/// The largest terminal another account's server may claim.
-const MOST_COLUMNS: u16 = 2000;
-const MOST_ROWS: u16 = 1000;
-
-/// What can't be right in a message from another account's server: drawing it would take the app
-/// down, or endless memory.
-fn wrong_with(m: &StreamOut) -> Option<&'static str> {
-    match m {
-        StreamOut::Screen(u) => {
-            let sized = (1..=MOST_COLUMNS).contains(&u.columns) && (1..=MOST_ROWS).contains(&u.rows);
-            let inside = u.cursor.is_none_or(|[x, y]| x <= u.columns && y < u.rows);
-            let rows = u.changed.len() <= u.rows as usize
-                && u.changed
-                    .iter()
-                    .all(|r| r.row < u.rows && runs_fit(&r.runs) && r.links.iter().all(|l| l.start <= l.end));
-            (!sized || !inside || !rows || u.history_first > u.history_end || u.history_end > 1 << 40)
-                .then_some("a screen that can't be")
-        }
-        StreamOut::TabsChanged(l) => (l.windows.iter().map(|w| w.tabs.len()).sum::<usize>() > 2000
-            || l.windows.iter().flat_map(|w| &w.tabs).any(|t| peer::place(1, t.number).is_none()))
-        .then_some("a list of tabs that can't be"),
-        StreamOut::Reply { response: Response::Ok(Output::History(h)), .. } => {
-            let fits = h.first <= h.end && h.end <= 1 << 40 && h.from <= h.end && h.lines.len() <= 100_000;
-            (!fits || !h.lines.iter().all(|l| runs_fit(&l.runs))).then_some("lines that can't be")
-        }
-        StreamOut::Reply { response: Response::Ok(Output::TabMatches(m)), .. } => {
-            m.matches.iter().any(|m| m.start > m.end).then_some("matches that can't be")
-        }
-        _ => None,
+    if emit.send(Event::Disconnected(why)).is_ok() {
+        wake();
     }
 }
 
-/// Whether every cell of the runs starts inside its text, in order, at a character.
-fn runs_fit(runs: &[StyledRun]) -> bool {
-    runs.iter().all(|r| {
-        let mut last = 0;
-        r.cells.iter().all(|[at, width]| {
-            let at = *at as usize;
-            let fine = at >= last && r.text.is_char_boundary(at) && *width <= MOST_COLUMNS;
-            last = at;
-            fine
-        })
-    })
+/// Restart a server of another version, whatever runs in its tabs; every tab comes back.
+pub fn restart_server() -> Result<(), String> {
+    let ctx = ctx()?;
+    let o = Command::new(&ctx)
+        .args(["restart", "server", "without", "asking"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| no_ctx(&ctx, &e))?;
+    if o.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_string()) }
 }
 
-/// The running server speaks another protocol and has busy tabs, so it didn't restart by itself.
-fn mismatch_message(server_protocol: u32, busy: &[u64]) -> String {
-    if server_protocol > PROTOCOL_VERSION {
-        return format!(
-            "CTX is older than the running ctx server (protocol {PROTOCOL_VERSION}, the server {server_protocol}). Put them on one version, in a terminal: sudo ctx update"
-        );
-    }
-    let tabs: Vec<String> = busy.iter().map(|t| t.to_string()).collect();
-    let tabs = match tabs.len() {
-        1 => format!("tab {}", tabs[0]),
-        n => format!("tabs {} and {}", tabs[..n - 1].join(", "), tabs[n - 1]),
-    };
-    format!(
-        "The running ctx server is another version (protocol {server_protocol}; CTX speaks {PROTOCOL_VERSION}). Restarting it stops what's running in {tabs}; every tab comes back."
-    )
-}
-
-/// Restart a server that speaks another protocol, as `ctx restart server without asking` does:
-/// the restart request any version reads (servers since it reopen every tab), else, for a server
-/// from before it, through launchd (its tabs end; the app offers to reopen them).
-pub fn restart_mismatched() -> Result<(), String> {
-    let socket = paths().socket();
-    let mut stream = UnixStream::connect(&socket).map_err(|e| format!("No ctx server at {}: {e}", socket.display()))?;
-    write_message(&mut stream, &hello()).map_err(|e| e.to_string())?;
-    if let Ok(Some(Welcome::Accepted { .. })) = read_message::<Welcome>(&mut stream) {
-        return Ok(());
-    }
-    // ctx_server::server::RESTART_ANYWAY_MAGIC.
-    let magic: &[u8] = b"ctx: restart the server, stopping what runs";
-    let mut frame = (magic.len() as u32).to_le_bytes().to_vec();
-    frame.extend_from_slice(magic);
-    let _ = stream.write_all(&frame);
-    drop(stream);
-    if wait_for_server(Duration::from_secs(5)) {
-        return Ok(());
-    }
-    if cfg!(target_os = "macos") && !Paths::is_custom() {
-        // SAFETY: getuid can't fail.
-        let job = format!("gui/{}/com.ctx.server", unsafe { libc::getuid() });
-        let k = std::process::Command::new("/bin/launchctl").args(["kickstart", "-k", &job]).output();
-        match k {
-            Ok(o) if !o.status.success() => {
-                return Err(format!("launchd couldn't restart it: {}", String::from_utf8_lossy(&o.stderr).trim()));
-            }
-            Err(e) => return Err(format!("couldn't run launchctl: {e}")),
-            Ok(_) => {}
-        }
-        if wait_for_server(Duration::from_secs(10)) {
-            return Ok(());
-        }
-    }
-    Err("it didn't come back. `ctx status` says more.".into())
-}
-
-pub fn wait_for_server(limit: Duration) -> bool {
-    let socket = paths().socket();
-    let start = Instant::now();
-    while start.elapsed() < limit {
-        if let Ok(mut s) = UnixStream::connect(&socket)
-            && write_message(&mut s, &hello()).is_ok()
-            && let Ok(Some(Welcome::Accepted { .. })) = read_message::<Welcome>(&mut s)
-        {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ctx_protocol::{TabList, encode};
-
-    /// What the app hears when another account's server sends these bytes and then stays connected.
-    fn hears(bytes: &[u8]) -> Event {
-        let (ours, mut theirs) = UnixStream::pair().unwrap();
-        let (tx, rx) = mpsc::channel();
-        let _client = Client::over(ours, true, move |e| tx.send(e).is_ok(), || {}).unwrap();
-        let _ = theirs.write_all(bytes);
-        rx.recv_timeout(Duration::from_secs(5)).expect("the app heard something")
-    }
-
-    #[test]
-    fn a_malformed_message_ends_only_that_servers_connection() {
-        let list = |number: u64| -> Vec<u8> {
-            let l: TabList = serde_json::from_value(serde_json::json!({
-                "windows": [{ "number": 1, "name": null, "places": [], "tabs": [{
-                    "number": number, "name": null, "folder": "/", "window": 1, "opened_by": "x", "owner": null,
-                    "title": null, "state": "idle", "running": null, "pid": null, "started": null,
-                    "unread_lines": 0, "columns": 80, "rows": 24, "shell_integration": true,
-                    "permissions_of": null, "remote_host": null, "remote_command": null, "remote_name": null,
-                    "parent": null }] }],
-            }))
-            .unwrap();
-            encode(&StreamOut::TabsChanged(l)).unwrap()
-        };
-        assert!(matches!(hears(&list(1)), Event::Stream(StreamOut::TabsChanged(_))), "a good one is heard");
-        // A number that would be another account's tab, noise in a frame, and a frame of 4 GB.
-        let noise = [&32u32.to_le_bytes()[..], &[0xc1; 32]].concat();
-        for bytes in [list(616 << 32 | 1), noise, vec![0xff; 64]] {
-            assert!(matches!(hears(&bytes), Event::Disconnected(_)), "{bytes:?}");
-        }
-    }
+/// Whether a server of yours runs, of any version.
+pub fn server_answers() -> bool {
+    !matches!(Client::open(None, || {}), Err(NoView::NotRunning(_)))
 }

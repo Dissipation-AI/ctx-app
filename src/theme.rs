@@ -16,8 +16,8 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub fn look(&self, cursor_shape: ctx_protocol::CursorShape, cursor_blink: bool) -> ctx_protocol::Look {
-        ctx_protocol::Look {
+    pub fn look(&self, cursor_shape: crate::format::CursorShape, cursor_blink: bool) -> crate::format::Look {
+        crate::format::Look {
             palette: self.ansi.to_vec(),
             foreground: self.foreground,
             background: self.background,
@@ -33,7 +33,7 @@ impl Theme {
 pub fn basic_light() -> Theme {
     Theme {
         name: "basic".into(),
-        ansi: ctx_protocol::sgr::DEFAULT_ANSI,
+        ansi: crate::sgr::DEFAULT_ANSI,
         foreground: [0, 0, 0],
         background: [255, 255, 255],
         cursor: [146, 146, 146],
@@ -46,7 +46,7 @@ pub fn basic_light() -> Theme {
 pub fn basic_dark() -> Theme {
     Theme {
         name: "basic-dark".into(),
-        ansi: ctx_protocol::sgr::DEFAULT_ANSI,
+        ansi: crate::sgr::DEFAULT_ANSI,
         foreground: [255, 255, 255],
         background: [30, 30, 30],
         cursor: [146, 146, 146],

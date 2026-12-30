@@ -2,6 +2,7 @@
 //! install the `ctx` command (a symlink into the bundle). CTX.app asks for no
 //! privacy permissions; the server and its tabs have their own identity (see the ctx spec).
 
+use crate::client::server_answers;
 use objc2_foundation::NSString;
 use std::path::{Path, PathBuf};
 
@@ -36,28 +37,16 @@ pub fn installed(tool: &str) -> Option<PathBuf> {
     dirs.into_iter().map(|d| d.join(tool)).find(|p| p.exists())
 }
 
-/// The `ctx` program to use for starting the server: an override, the bundled one, an installed
-/// one, or (when run from a build folder) the sibling ctx checkout.
+/// The `ctx` program this app runs: an override, the bundled one, or (when run from a build folder)
+/// an installed one.
 pub fn ctx_program() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("CTX_BIN").map(PathBuf::from).filter(|p| p.exists()) {
+    if let Some(p) = std::env::var_os("CTX_BIN").filter(|p| !p.is_empty()).map(PathBuf::from) {
         return Some(p);
     }
     if let Some(p) = bundled("ctx") {
         return Some(p);
     }
-    if let Some(p) = installed("ctx") {
-        return Some(p);
-    }
-    let exe = std::env::current_exe().ok()?;
-    for up in exe.ancestors() {
-        for profile in ["release", "debug"] {
-            let p = up.join("ctx/target").join(profile).join("ctx");
-            if p.exists() {
-                return Some(p);
-            }
-        }
-    }
-    None
+    installed("ctx")
 }
 
 /// This copy of the app: its path, then the bundled `ctx`'s size and modification time (a
@@ -71,7 +60,7 @@ fn build_id() -> Option<String> {
 /// Where the app notes which copy of itself registered the server. The `ctx` command reads the
 /// first line to start the server through this app rather than registering one of its own.
 fn registered_file() -> PathBuf {
-    crate::client::paths().data.join("server-registration")
+    crate::client::data().join("server-registration")
 }
 
 /// launchd has the server's job loaded (after a login, or a registration in this session).
@@ -89,10 +78,6 @@ fn agent_service() -> objc2::rc::Retained<objc2_service_management::SMAppService
 
 fn cli_plist() -> PathBuf {
     PathBuf::from(crate::client::home()).join("Library/LaunchAgents").join(format!("{LABEL}.plist"))
-}
-
-fn server_answers() -> bool {
-    std::os::unix::net::UnixStream::connect(crate::client::paths().socket()).is_ok()
 }
 
 fn register_agent() -> Result<(), String> {
@@ -133,7 +118,7 @@ fn reregister() -> Result<(), String> {
     match unsafe { service.registerAndReturnError() } {
         Ok(()) => {
             if let Some(b) = build_id() {
-                let _ = std::fs::create_dir_all(crate::client::paths().data);
+                let _ = std::fs::create_dir_all(crate::client::data());
                 let _ = std::fs::write(registered_file(), b);
             }
             Ok(())
@@ -170,10 +155,7 @@ fn kickstart() -> Result<(), String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    Err(format!(
-        "The ctx server didn't start. Its log is {}.",
-        crate::client::paths().data.join("server.log").display()
-    ))
+    Err(format!("The ctx server didn't start. Its log is {}.", crate::client::data().join("server.log").display()))
 }
 
 /// Holds the registration to this process (the app and `CTX --start-server` can both be starting
@@ -184,7 +166,7 @@ struct Lock {
 
 impl Lock {
     fn take(wait: bool) -> Option<Lock> {
-        let data = crate::client::paths().data;
+        let data = crate::client::data();
         let _ = std::fs::create_dir_all(&data);
         let f = std::fs::File::create(data.join("server-registration.lock")).ok()?;
         let op = if wait { libc::LOCK_EX } else { libc::LOCK_EX | libc::LOCK_NB };
@@ -231,7 +213,7 @@ pub fn start_server_main() -> i32 {
 
 /// Start the server: launchd runs it (never this app's child: it would inherit our identity).
 pub fn start_server() {
-    if ctx_protocol::config::Paths::is_custom() {
+    if crate::client::is_trial() {
         return;
     }
     if bundle().is_some() {
@@ -278,7 +260,7 @@ fn install_ctx(src: &Path) -> Result<String, String> {
 /// First-run setup (bundled app only), then `then`.
 pub fn first_run_then(then: impl FnOnce() + 'static) {
     // A test or trial setup (CTX_HOME) never touches launchd or your PATH.
-    if bundle().is_some() && !ctx_protocol::config::Paths::is_custom() {
+    if bundle().is_some() && !crate::client::is_trial() {
         // Unless another process is registering it right now.
         if let Some(_lock) = Lock::take(false)
             && let Err(e) = register_agent()

@@ -2,8 +2,8 @@
 //! lines fetched so far (a small cache, filled on demand), and where the view is scrolled to.
 //! Nothing here touches AppKit, so it is all unit-tested.
 
+use crate::format::{CursorShape, HistoryLines, ScreenUpdate};
 use crate::text::Row;
-use ctx_protocol::{CursorShape, HistoryLines, ScreenUpdate};
 use std::collections::BTreeMap;
 
 /// A row on screen, wherever it came from.
@@ -322,7 +322,7 @@ pub fn scroll_fraction(screen: &Screen, pos: ViewPos) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctx_protocol::{HistoryLine, RowUpdate, StyledRun};
+    use crate::format::{HistoryLine, RowUpdate, StyledRun};
 
     fn update(rows: u16, changed: &[(u16, &str)], first: u64, end: u64) -> ScreenUpdate {
         ScreenUpdate {
@@ -357,7 +357,6 @@ mod tests {
 
     fn history(first: u64, lines: &[&str]) -> HistoryLines {
         HistoryLines {
-            tab: 1,
             first,
             end: first + lines.len() as u64,
             from: first,

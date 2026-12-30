@@ -4,10 +4,10 @@ use super::chrome::{self, Status};
 use super::panels::{self, Kind, Panel};
 use super::ui::{self, Menu, MenuAction, MenuItem, MenuSource};
 use super::{App, Dirty, Focus, Starter, plat};
+use crate::format::*;
 use crate::layout::{Edge, Node};
 use crate::model::{History, ViewPos};
 use crate::shortcuts::Action;
-use ctx_protocol::*;
 use std::time::{Duration, Instant};
 
 impl App {
@@ -74,7 +74,7 @@ impl App {
             }
             Action::ClearScrollback => {
                 if let Some(t) = tab {
-                    self.tell(Request::Clear { tab: TabRef::Number(t) });
+                    self.tell(Request::Clear { tab: t });
                     if let Some(v) = self.views.get_mut(&t) {
                         v.pos = ViewPos::Live;
                         v.selection = None;
@@ -221,8 +221,8 @@ impl App {
         let Some(w) = w else { return };
         let Some(target) = self.focused_tab(w) else { return };
         let folder = self.tab_info(target).map(|t| t.folder.clone());
-        let r = Request::OpenTab { window: Some(WindowRef::Number(w)), folder, name: None, like: None, under: None };
-        self.request("ctx open tab", r, move |app, r| match r {
+        let r = Request::OpenTab { window: w, folder };
+        self.request(r, move |app, r| match r {
             Response::Ok(Output::Opened(o)) => {
                 if let Some(t) = o.tab {
                     if app.window_of(t) == Some(w) {
@@ -344,9 +344,28 @@ impl App {
         self.redraw_dirty();
     }
 
-    /// The config file changed on disk.
+    /// Something changed in the config file's folder: if it was the file, ask ctx what it says now,
+    /// off the main thread.
     pub fn reload_config(&mut self) {
-        let loaded = crate::config::load(&self.config_path);
+        let changed = crate::config::changed(&self.config_path);
+        if changed == self.config_changed {
+            return;
+        }
+        self.config_changed = changed;
+        std::thread::spawn(move || {
+            let loaded = crate::config::ask();
+            plat::post_from_any_thread(Box::new(move || {
+                super::later(move |app| match loaded {
+                    // (Changed again meanwhile: the next answer counts.)
+                    Ok(l) if app.config_changed == changed => app.use_config(l),
+                    Ok(_) => {}
+                    Err(why) => eprintln!("CTX: no settings: {why}"),
+                })
+            }));
+        });
+    }
+
+    fn use_config(&mut self, loaded: crate::config::Loaded) {
         if loaded == self.loaded {
             return;
         }
@@ -422,8 +441,8 @@ impl App {
         let current = self.tab_info(r.tab).and_then(|i| i.name.clone()).unwrap_or_default();
         if save && to != current {
             let tab = r.tab;
-            let req = Request::RenameTab { tab: TabRef::Number(tab), to: to.clone() };
-            self.request(&format!("ctx rename tab {tab} to \"{to}\""), req, move |app, resp| {
+            let req = Request::RenameTab { tab, to: to.clone() };
+            self.request(req, move |app, resp| {
                 if let Response::Error(e) = resp {
                     app.edit_name(tab, &to, Some(e.message));
                 }
@@ -501,7 +520,7 @@ impl App {
             return;
         }
         self.starters_at = Some(Instant::now());
-        self.request("", Request::Starters { limit: 12 }, |app, r| {
+        self.request(Request::Starters { limit: 12 }, |app, r| {
             if let Response::Ok(Output::Starters(list)) = r {
                 app.starters = list
                     .starters
@@ -647,7 +666,7 @@ impl App {
         self.ensure_ticker();
         match kind {
             Kind::History => {
-                self.request_all("ctx list closed tabs", Request::ListClosedTabs { limit: 500 }, move |a, r| {
+                self.request_all(Request::ListClosedTabs { limit: 500 }, move |a, r| {
                     if let Response::Ok(Output::ClosedTabs(c)) = r
                         && let Some(p) = a.wins.get_mut(&w).and_then(|x| x.panel.as_mut())
                         && p.kind == Kind::History
@@ -663,11 +682,8 @@ impl App {
                 });
             }
             Kind::Activity => {
-                let r = Request::ListActivity {
-                    filter: Filter { tab: None, folder: None, by: None, since: None },
-                    limit: 200,
-                };
-                self.request_all("ctx list activity", r, move |a, r| {
+                let r = Request::ListActivity { limit: 200 };
+                self.request_all(r, move |a, r| {
                     if let Response::Ok(Output::Activity(list)) = r {
                         let mut seen: Vec<ActivityEntry> = list.entries;
                         for e in a.activity.drain(..) {
@@ -722,7 +738,7 @@ impl App {
         let tabs: Vec<u64> = self.list.windows.iter().flat_map(|w| w.tabs.iter().map(|t| t.number)).collect();
         self.processes.retain(|t, _| tabs.contains(t));
         for t in tabs {
-            self.request("", Request::Processes { tab: TabRef::Number(t) }, move |a, r| {
+            self.request(Request::Processes { tab: t }, move |a, r| {
                 if let Response::Ok(Output::Processes(list)) = r
                     && a.processes.get(&t) != Some(&list.processes)
                 {
@@ -741,8 +757,8 @@ impl App {
         }
         self.dirty_win(w);
         let ansi = self.theme(None).ansi;
-        let palette = ctx_protocol::sgr::full_palette(&ansi);
-        self.request(&format!("ctx read tab {tab}"), Request::SavedTab { tab }, move |a, r| {
+        let palette = crate::sgr::full_palette(&ansi);
+        self.request(Request::SavedTab { tab }, move |a, r| {
             let rows = match r {
                 Response::Ok(Output::Records(rec)) => panels::record_rows(&rec, &palette),
                 Response::Error(e) => vec![crate::text::Row::plain(&e.message)],
@@ -770,13 +786,9 @@ impl App {
                 }
                 p.searching = true;
                 p.found = None;
-                let r = Request::Find {
-                    text: text.clone(),
-                    filter: Filter { tab: None, folder: None, by: None, since: None },
-                    limit: 100,
-                };
+                let r = Request::Find { text: text.clone(), limit: 100 };
                 // Each server's hits as they come, the newest first.
-                self.request_all(&format!("ctx find \"{text}\""), r, move |a, r| {
+                self.request_all(r, move |a, r| {
                     if let Some(p) = a.wins.get_mut(&w).and_then(|x| x.panel.as_mut()) {
                         let nothing = || FindResults { text: text.clone(), hits: Vec::new(), total: 0, note: None };
                         if !std::mem::take(&mut p.searching) && p.found.as_ref().is_none_or(|f| f.text != text) {
@@ -1047,10 +1059,7 @@ impl App {
             // (Agents' tabs run in agents' own servers, and stay.)
             let ws: Vec<u64> = self.list.windows.iter().map(|w| w.number).collect();
             for w in ws {
-                let _ = self.ask_server(
-                    &format!("ctx close window {w}"),
-                    Request::CloseWindow { window: WindowRef::Number(w), without_asking: true },
-                );
+                let _ = self.ask_server(Request::CloseWindow { window: w, without_asking: true });
             }
         }
     }
@@ -1065,7 +1074,7 @@ impl App {
         }
         // Agents' tabs only if you kept their window on screen: they go back into it, not yours.
         let agents = self.state.agent_window_shown;
-        self.request("ctx list closed tabs", Request::ListClosedTabs { limit: 100 }, move |app, r| {
+        self.request(Request::ListClosedTabs { limit: 100 }, move |app, r| {
             let Response::Ok(Output::ClosedTabs(c)) = r else { return };
             let open: Vec<u64> = app.list.windows.iter().flat_map(|w| w.tabs.iter().map(|t| t.number)).collect();
             let ended: Vec<&ClosedTab> = c

@@ -5,8 +5,7 @@
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 app=${1:-$here/target/release/CTX}
-ctx=${CTX_BIN:-$here/../ctx/target/release/ctx}
-[ -x "$ctx" ] || ctx=$here/../ctx/target/debug/ctx
+ctx=${CTX_BIN:-$(command -v ctx)}
 CTX_HOME=$(mktemp -d /tmp/ctx-app-crash.XXXXXX)
 export CTX_HOME
 dump=$CTX_HOME/dump; mkdir -p "$dump" "$CTX_HOME/home"

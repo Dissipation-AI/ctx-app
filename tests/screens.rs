@@ -5,7 +5,7 @@
 //! `reference/linux`): its fonts differ. A missing reference is written and the test fails once,
 //! so a person looks at it before it's committed. `CTX_UPDATE_REFERENCES=1` rewrites them all.
 //!
-//! Needs the ctx binary (`../ctx/target/debug/ctx`, or `CTX_BIN`).
+//! Needs an installed ctx, or `CTX_BIN`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -24,9 +24,7 @@ impl Drop for Server {
 }
 
 fn ctx_bin() -> PathBuf {
-    std::env::var_os("CTX_BIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../ctx/target/debug/ctx"))
+    std::env::var_os("CTX_BIN").map_or("ctx".into(), PathBuf::from)
 }
 
 fn ctx(args: &[&str]) -> String {
@@ -56,8 +54,8 @@ fn open_tab(name: &str) -> u64 {
 
 #[test]
 fn reference_screens() {
-    if !ctx_bin().exists() {
-        eprintln!("skipped: no ctx binary at {} (build ../ctx or set CTX_BIN)", ctx_bin().display());
+    if Command::new(ctx_bin()).arg("--version").output().is_err() {
+        eprintln!("skipped: no ctx at {} (install it or set CTX_BIN)", ctx_bin().display());
         return;
     }
     let _server = start();

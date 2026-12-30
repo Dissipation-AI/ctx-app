@@ -1,8 +1,12 @@
-//! The `[app]` section of `~/.config/ctx/config.toml` (the rest of the file is the server's).
+//! The settings the app needs, which it asks ctx for (`ctx list settings as json`). Its own are the
+//! `[app]` section of ctx's `config.toml`; what's in there is checked here.
 
-use ctx_protocol::CursorShape;
+use crate::format::CursorShape;
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -66,9 +70,11 @@ impl Default for AppConfig {
     }
 }
 
-/// Everything the app reads from the config file.
+/// Everything the app wants to know of the settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
+    /// The file they're in; themes are beside it.
+    pub file: PathBuf,
     pub app: AppConfig,
     pub keep_tabs_when_app_quits: bool,
     pub reopen_on_launch: String,
@@ -81,8 +87,8 @@ pub struct Loaded {
 pub const PLUS_BUTTON: &[&str] = &["menu", "new_tab", "new_window", "reopen_tab", "top_starter"];
 
 impl AppConfig {
-    pub fn from_table(t: &toml::Table) -> Result<AppConfig, String> {
-        let c: AppConfig = toml::Value::Table(t.clone()).try_into().map_err(|e: toml::de::Error| e.to_string())?;
+    pub fn read(app: &Value) -> Result<AppConfig, String> {
+        let c = AppConfig::deserialize(app).map_err(|e| format!("[app] {e}"))?;
         if !["block", "bar", "underline"].contains(&c.cursor.as_str()) {
             return Err("[app] cursor must be \"block\", \"bar\" or \"underline\"".into());
         }
@@ -113,43 +119,67 @@ impl AppConfig {
     }
 }
 
-pub fn parse(text: &str) -> Loaded {
-    match ctx_protocol::config::Config::parse(text) {
-        Ok(c) => match AppConfig::from_table(&c.app) {
-            Ok(app) => Loaded {
-                app,
-                keep_tabs_when_app_quits: c.keep_tabs_when_app_quits,
-                reopen_on_launch: c.reopen_on_launch,
-                agent_window_name: c.agent_window_name,
-                problem: None,
-            },
-            Err(e) => Loaded { problem: Some(e), ..defaults_from(&c) },
+/// What `ctx list settings as json` answers. Settings it doesn't name are as ctx has them when
+/// nobody chose.
+#[derive(Deserialize)]
+struct Answer {
+    file: PathBuf,
+    /// What's wrong with the file; the settings are then the defaults.
+    problem: Option<String>,
+    settings: Settings,
+}
+
+#[derive(Deserialize)]
+struct Settings {
+    keep_tabs_when_app_quits: bool,
+    reopen_on_launch: String,
+    agent_window_name: String,
+    #[serde(default)]
+    app: Value,
+}
+
+fn read(answer: Value) -> Result<Loaded, serde_json::Error> {
+    let Answer { file, problem, settings: s } = serde_json::from_value(answer)?;
+    let (app, wrong) = match &s.app {
+        Value::Null => (AppConfig::default(), None),
+        app => match AppConfig::read(app) {
+            Ok(a) => (a, None),
+            Err(e) => (AppConfig::default(), Some(format!("{}: {e}", file.display()))),
         },
-        Err(e) => Loaded { problem: Some(e), ..defaults_from(&ctx_protocol::config::Config::default()) },
-    }
+    };
+    Ok(Loaded {
+        file,
+        app,
+        keep_tabs_when_app_quits: s.keep_tabs_when_app_quits,
+        reopen_on_launch: s.reopen_on_launch,
+        agent_window_name: s.agent_window_name,
+        problem: problem.or(wrong),
+    })
 }
 
-fn defaults_from(c: &ctx_protocol::config::Config) -> Loaded {
-    Loaded {
-        app: AppConfig::default(),
-        keep_tabs_when_app_quits: c.keep_tabs_when_app_quits,
-        reopen_on_launch: c.reopen_on_launch.clone(),
-        agent_window_name: c.agent_window_name.clone(),
-        problem: None,
-    }
+/// What ctx says the settings are.
+pub fn ask() -> Result<Loaded, String> {
+    crate::client::answer(&["list", "settings", "as", "json"]).and_then(|v| read(v).map_err(|e| e.to_string()))
 }
 
-pub fn load(path: &std::path::Path) -> Loaded {
-    match std::fs::read_to_string(path) {
-        Ok(t) => {
-            let mut l = parse(&t);
-            if let Some(p) = &l.problem {
-                l.problem = Some(format!("{}: {p}", path.display()));
-            }
-            l
+/// When the file last changed (`None`: there is none).
+pub fn changed(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
+}
+
+/// Ask ctx. Without one the app has its defaults (and says elsewhere that there's no ctx).
+pub fn load() -> Loaded {
+    ask().unwrap_or_else(|why| {
+        eprintln!("CTX: no settings: {why}");
+        Loaded {
+            file: PathBuf::from(crate::client::home()).join(".config/ctx/config.toml"),
+            app: AppConfig::default(),
+            keep_tabs_when_app_quits: true,
+            reopen_on_launch: "ask".into(),
+            agent_window_name: "Agents".into(),
+            problem: None,
         }
-        Err(_) => parse(""),
-    }
+    })
 }
 
 /// The spec's example `[app]` section, written when ⌘, opens a config file that doesn't exist.
@@ -179,6 +209,16 @@ always_show_tab_close = false   # true: every tab shows its close button, so tit
 mod tests {
     use super::*;
 
+    /// The settings as ctx gives them when its file has this `[app]` section.
+    fn parse(text: &str) -> Loaded {
+        let mut app: Value = toml::from_str(text).unwrap();
+        read(serde_json::json!({ "schema": 1, "file": "/c/config.toml", "problem": null, "settings": {
+            "keep_tabs_when_app_quits": true, "reopen_on_launch": "ask", "agent_window_name": "Agents",
+            "something_new": 1, "app": app["app"].take(),
+        } }))
+        .unwrap()
+    }
+
     #[test]
     fn spec_example_parses() {
         let l = parse(EXAMPLE);
@@ -189,11 +229,9 @@ mod tests {
 
     #[test]
     fn values_and_errors() {
-        let l = parse(
-            "keep_tabs_when_app_quits = true\n[app]\nfont_size = 15\ncursor = \"bar\"\n[app.keys]\nnew_tab = \"cmd-shift-t\"\n",
-        );
+        let l = parse("[app]\nfont_size = 15\ncursor = \"bar\"\n[app.keys]\nnew_tab = \"cmd-shift-t\"\n");
         assert_eq!(l.problem, None);
-        assert!(l.keep_tabs_when_app_quits);
+        assert!(l.keep_tabs_when_app_quits && l.file.ends_with("config.toml"));
         assert_eq!(l.app.font_size, 15.0);
         assert_eq!(l.app.cursor_shape(), CursorShape::Bar);
         assert_eq!(l.app.keys.get("new_tab").map(String::as_str), Some("cmd-shift-t"));

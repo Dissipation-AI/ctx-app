@@ -9,11 +9,11 @@ use super::chrome::{self, BarFrame, ChromeFonts, Hit, Status, TabItem};
 use super::panels;
 use super::ui::{self, Colors};
 use super::{App, BADGE_SECONDS, Dirty, Focus, Spare, TabSource, later, plat};
+use crate::format::*;
 use crate::layout::Rect;
 use crate::model::{self, Composed, Place, ViewPos};
 use crate::render::{self, Canvas, CursorFrame, Damage, Rgb, TileFrame};
 use crate::text::Row;
-use ctx_protocol::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -78,7 +78,7 @@ impl App {
     /// Make sure scrollback lines `line` and around are cached.
     pub fn fetch_history(&mut self, tab: u64, line: u64) {
         let from = line.saturating_sub(300);
-        let r = self.ask_server("", Request::History { tab, from: Some(from), count: 600 });
+        let r = self.ask_server(Request::History { tab, from: Some(from), count: 600 });
         if let Some(Response::Ok(Output::History(h))) = r
             && let Some(v) = self.views.get_mut(&tab)
         {

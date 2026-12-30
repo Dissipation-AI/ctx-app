@@ -236,7 +236,7 @@ pub fn start() {
             "the cursor moves on arrow keys before anything is typed",
         );
         // Clear the line.
-        app.input(r.tab, ctx_protocol::AppInput::Key { key: "ctrl-u".into(), text: None });
+        app.input(r.tab, crate::format::AppInput::Key { key: "ctrl-u".into(), text: None });
     }));
     steps.push_back(Box::new(|app, r| match find_row(app, r.tab, "ctx-selftest-ok") {
         Some(row) => {
@@ -549,7 +549,7 @@ pub fn start() {
             plat::show_window(&win.views, true);
         }
         app.window_key(r.window, true);
-        app.input(r.tab, ctx_protocol::AppInput::Key { key: "ctrl-c".into(), text: None });
+        app.input(r.tab, crate::format::AppInput::Key { key: "ctrl-c".into(), text: None });
     }));
     steps.push_back(Box::new(|app, r| {
         type_text(app, r.window, "read -s 'pw?Password: '");
@@ -666,7 +666,7 @@ pub fn start() {
         println!("keystroke to pixels: median {median:.2} ms, 95th percentile {p95:.2} ms ({} keys)", l.len());
         r.check(l.len() >= 20, "keystroke latency was measured");
         if let Some(t) = app.focused_tab(r.window) {
-            app.input(t, ctx_protocol::AppInput::Key { key: "ctrl-c".into(), text: None });
+            app.input(t, crate::format::AppInput::Key { key: "ctrl-c".into(), text: None });
         }
     }));
     // Banners: one at a time under the bar, never a dialog; answering shows the next.
@@ -1029,7 +1029,7 @@ pub fn start() {
             let Some((t, i)) = r.switched else { return r.check(false, "a tab was switched") };
             let name = std::env::var("CTX_APP_SELFTEST_AGENT").unwrap_or_default();
             // Any other tabs of the agent's are in the Agents window.
-            let theirs = |x: &ctx_protocol::TabInfo| x.owner.as_deref() == Some(name.as_str());
+            let theirs = |x: &crate::format::TabInfo| x.owner.as_deref() == Some(name.as_str());
             let placed = app.list.windows.iter().any(|x| x.number == r.window && x.tabs.get(i).is_some_and(theirs));
             let gone = !app.list.windows.iter().any(|x| x.tabs.iter().any(|x| x.number == t));
             r.check(placed && gone, &format!("choosing {name} switches the tab in place, and the idle tab closes"));

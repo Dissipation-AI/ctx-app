@@ -2,9 +2,9 @@
 //! the same renderer the windows use.
 
 use crate::client::{Client, Event};
+use crate::format::*;
 use crate::model::Screen;
 use crate::render::{self, Damage, FontCache, Surface, TileFrame};
-use ctx_protocol::*;
 use std::time::{Duration, Instant};
 
 pub fn render_main(args: &[String]) -> i32 {
@@ -25,20 +25,20 @@ pub fn render_main(args: &[String]) -> i32 {
 }
 
 pub fn render(tab: u64, out: &std::path::Path, columns: u16, rows: u16, theme_name: &str) -> Result<(), String> {
-    let (mut client, events) = Client::connect(|| {}).map_err(|e| format!("{e:?}"))?;
+    let (mut client, events) = Client::open(None, || {}).map_err(|e| format!("{e:?}"))?;
     let theme = crate::theme::load(theme_name, std::path::Path::new("/nonexistent"), false)?;
-    client.tell(Request::SetLook { tab, look: theme.look(CursorShape::Block, false) });
+    client.tell(&Request::SetLook { tab, look: theme.look(CursorShape::Block, false) });
     if columns > 0 && rows > 0 {
-        client.input(tab, AppInput::Resize { columns, rows });
+        client.tell(&Request::Input { tab, input: AppInput::Resize { columns, rows } });
     }
-    client.tell(Request::Subscribe { tabs: vec![tab] });
+    client.tell(&Request::Watch { tabs: vec![tab] });
     let mut screen = Screen::new(tab);
     let deadline = Instant::now() + Duration::from_secs(5);
     // Take updates until the screen has been quiet for a moment.
     let mut last = Instant::now();
     while Instant::now() < deadline {
         match events.recv_timeout(Duration::from_millis(50)) {
-            Ok(Event::Stream(StreamOut::Screen(u))) if u.tab == tab => {
+            Ok(Event::News(News::Screen(u))) if u.tab == tab => {
                 screen.apply(u);
                 last = Instant::now();
             }
@@ -110,8 +110,8 @@ pub fn icon_main(dir: &std::path::Path) -> i32 {
 }
 
 fn icon(px: usize, path: &std::path::Path) -> Result<(), String> {
+    use crate::format::{CellStyle, StyledRun};
     use crate::text::Row;
-    use ctx_protocol::{CellStyle, StyledRun};
     let mut s = Surface::new_heap(px, px);
     let scale = px as f64 / 64.0;
     let mut fonts = FontCache::default();
@@ -149,9 +149,6 @@ fn icon(px: usize, path: &std::path::Path) -> Result<(), String> {
 
 /// Set a tab's size the way a window would (before running a screen test in it).
 pub fn resize_tab(tab: u64, columns: u16, rows: u16) -> Result<(), String> {
-    let (mut client, _events) = Client::connect(|| {}).map_err(|e| format!("{e:?}"))?;
-    client
-        .ask("", Request::Input { tab, input: AppInput::Resize { columns, rows } })
-        .map(|_| ())
-        .ok_or("no answer".into())
+    let (mut client, _events) = Client::open(None, || {}).map_err(|e| format!("{e:?}"))?;
+    client.ask(&Request::Input { tab, input: AppInput::Resize { columns, rows } }).map(|_| ()).ok_or("no answer".into())
 }
