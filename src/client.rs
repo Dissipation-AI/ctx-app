@@ -78,7 +78,7 @@ pub fn answer(words: &[&str]) -> Result<Value, String> {
 }
 
 fn no_ctx(program: &Path, e: &io::Error) -> String {
-    format!("Couldn't run {}: {e}", program.display())
+    format!("CTX needs ctx, and couldn't run {}: {e}", program.display())
 }
 
 /// What `ctx --version` says.
