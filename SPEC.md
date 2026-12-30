@@ -22,7 +22,7 @@ pixels from the same code, and only the window, input and font plumbing differ (
 
 - Panes, split shells, or a tmux-style layout language.
 - Settings UI beyond the basics (v1). Config is a file.
-- Plugins, AI chat sidebar, or any built-in LLM. (`bro` handles AI assistance at the prompt.)
+- Plugins, AI chat sidebar, or any built-in LLM.
 
 ## Windows and tabs
 
@@ -235,8 +235,8 @@ always go to the program, as in Terminal.app.
   with their own macOS identity (see [ctx spec § Permissions](../ctx/SPEC.md#permissions)), so
   nothing granted to the app could reach them anyway.
 - On first launch, registers the `ctx` server as a LaunchAgent via `SMAppService.agent` (the
-  bundle carries `ctx`, `ctx-launch` and `bro`) and installs the `ctx` and `bro` command-line
-  tools (symlinks into `/usr/local/bin` when writable, else `~/.local/bin`, with consent). When the
+  bundle carries `ctx` and `ctx-launch`) and installs the `ctx` command-line
+  tool (a symlink into `/usr/local/bin` when writable, else `~/.local/bin`, with consent). When the
   command line registered the server earlier, the app's registration replaces it (once no server
   is running); from then on the command line starts the server through the app
   (`CTX --start-server`, which registers and starts it without a window). An app signed ad hoc

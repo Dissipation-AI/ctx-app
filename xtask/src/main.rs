@@ -1,5 +1,5 @@
 //! `cargo xtask bundle` builds `CTX.app`: the app, the `ctx` server/CLI and `ctx-launch` (from
-//! `../ctx`), `bro` (from `../bro`, when present), the LaunchAgent plist and the icon. Signs it
+//! `../ctx`), the LaunchAgent plist and the icon. Signs it
 //! with `CTX_SIGN_IDENTITY` (Developer ID, hardened runtime) or ad hoc, and notarizes when
 //! `CTX_NOTARY_PROFILE` names a `notarytool` keychain profile. No Xcode project.
 
@@ -52,9 +52,6 @@ fn bundle(debug: bool) -> Result<(), String> {
     let app_out = cargo_build(&root, release, &["CTX"])?;
     let ctx_dir = root.join("../ctx");
     let ctx_out = cargo_build(&ctx_dir, release, &["ctx", "ctx-launch"])?;
-    let bro_dir = root.join("../bro");
-    let bro_out =
-        if bro_dir.join("Cargo.toml").exists() { Some(cargo_build(&bro_dir, release, &["bro"])?) } else { None };
 
     let app = root.join("target/CTX.app");
     let _ = std::fs::remove_dir_all(&app);
@@ -65,9 +62,6 @@ fn bundle(debug: bool) -> Result<(), String> {
     copy(&app_out.join("CTX"), &contents.join("MacOS/CTX"))?;
     copy(&ctx_out.join("ctx"), &contents.join("Resources/bin/ctx"))?;
     copy(&ctx_out.join("ctx-launch"), &contents.join("Resources/bin/ctx-launch"))?;
-    if let Some(b) = &bro_out {
-        copy(&b.join("bro"), &contents.join("Resources/bin/bro"))?;
-    }
     let plist = std::fs::read_to_string(root.join("bundle/Info.plist")).map_err(|e| e.to_string())?;
     std::fs::write(contents.join("Info.plist"), plist.replace("@VERSION@", version)).map_err(|e| e.to_string())?;
     copy(&root.join("bundle/com.ctx.server.plist"), &contents.join("Library/LaunchAgents/com.ctx.server.plist"))?;
@@ -84,9 +78,7 @@ fn bundle(debug: bool) -> Result<(), String> {
     // Sign the inner programs first, then the app.
     let identity = std::env::var("CTX_SIGN_IDENTITY").unwrap_or_else(|_| "-".into());
     let entitlements = root.join("bundle/entitlements.plist");
-    let mut inner: Vec<PathBuf> =
-        ["ctx", "ctx-launch", "bro"].iter().map(|b| contents.join("Resources/bin").join(b)).collect();
-    inner.retain(|p| p.exists());
+    let inner = ["ctx", "ctx-launch"].map(|b| contents.join("Resources/bin").join(b));
     for p in inner.iter().chain(std::iter::once(&app)) {
         let mut c = Command::new("/usr/bin/codesign");
         c.args(["--force", "--options", "runtime", "--sign", &identity]);

@@ -700,20 +700,8 @@ pub fn program_of(command: &str) -> &str {
 }
 
 /// Programs that are AI agents, whose tabs get "working" / "waiting for you" status.
-pub const AGENTS: &[&str] = &[
-    "claude",
-    "codex",
-    "gemini",
-    "aider",
-    "goose",
-    "amp",
-    "opencode",
-    "cursor-agent",
-    "copilot",
-    "qwen",
-    "crush",
-    "bro",
-];
+pub const AGENTS: &[&str] =
+    &["claude", "codex", "gemini", "aider", "goose", "amp", "opencode", "cursor-agent", "copilot", "qwen", "crush"];
 
 /// What a tab is doing: idle, running a command, or an agent working or waiting for you.
 /// An agent counts as working while its title shows a spinner or it printed in the last few
