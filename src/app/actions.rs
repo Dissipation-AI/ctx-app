@@ -527,7 +527,7 @@ impl App {
             let why = match &self.agents.error {
                 _ if self.agents.loading => "Loading agents…".to_string(),
                 Some(e) => format!("Couldn't list agents: {}", e.lines().next().unwrap_or("ctx failed")),
-                None => "No agents yet: ctx-fence make agent \"…\"".to_string(),
+                None => "No agents yet: fence make agent \"…\"".to_string(),
             };
             items.push(MenuItem::heading(&why));
         }
