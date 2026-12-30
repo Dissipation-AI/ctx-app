@@ -2,7 +2,7 @@
 
 The native macOS window for CTX. It should feel like Terminal.app or Ghostty: fast, crisp, native
 shortcuts. It holds **no shells and no scrollback of its own**. It is a viewer and keyboard for the
-`ctx` server (see [../ctx/SPEC.md](../ctx/SPEC.md)). Anything you can do in the app, an agent can do
+`ctx` server (see [ctx's SPEC.md](https://github.com/Dissipation-AI/ctx/blob/main/SPEC.md)). Anything you can do in the app, an agent can do
 with the `ctx` CLI, and the app reflects it immediately.
 
 It also builds and runs on Linux (X11). That build exists so the whole app can be run, inspected,
@@ -232,7 +232,7 @@ always go to the program, as in Terminal.app.
 
 - CTX.app requests **no** privacy permissions (no Full Disk Access, Accessibility, Screen Recording,
   Automation). It reads only its config and state files. Shells are spawned by the `ctx` server
-  with their own macOS identity (see [ctx spec § Permissions](../ctx/SPEC.md#permissions)), so
+  with their own macOS identity (see [ctx spec § Permissions](https://github.com/Dissipation-AI/ctx/blob/main/SPEC.md#permissions)), so
   nothing granted to the app could reach them anyway.
 - On first launch, registers the `ctx` server as a LaunchAgent via `SMAppService.agent` (the
   bundle carries `ctx` and `ctx-launch`) and installs the `ctx` command-line
@@ -249,9 +249,9 @@ always go to the program, as in Terminal.app.
   `ctx` and the root helper together and opens the app again; tabs keep running. A minute after
   launch and once a day the installed app runs `ctx update as json` at background priority, which
   builds the newest set and installs nothing, and shows a banner with the command to copy when a set
-  is ready. The app never asks for a password. `CTX --version` names its commit, the ctx commit it
-  was built with and the protocol. A commit counts as passed when this repository's CI workflow
-  succeeded on it, built against the newest ctx that passed its own. An app older than the running
+  is ready. The app never asks for a password. `CTX --version` names its commit, the commit of
+  the ctx inside it and that one's protocol. A commit counts as passed when this repository's CI workflow
+  succeeded on it, run with the newest ctx that passed its own. An app older than the running
   server doesn't restart it (the same server would come back) and says to update.
 - Signed with Developer ID, hardened runtime, notarized. No App Sandbox (it must talk to the
   server's socket and launch it), but no entitlements beyond what that needs.
@@ -322,8 +322,8 @@ remove one); a rebinding takes the key away from the action that had it. The ser
 | Rendering | Core Text on the CPU into one IOSurface per window | measured: one buffer per window (see Rendering) |
 | Linux (dev and test) | `winit` (X11), `softbuffer`, `swash`, `fontdb`, `tiny-skia`, `arboard` | the same app core and drawing, a software canvas |
 | Text | `unicode-segmentation`, `unicode-width` | graphemes and cell widths for scrollback lines |
-| Server connection | `ctx-protocol` crate (the one cross-project dependency) | protocol versions checked on connect |
-| Config | `toml` + `serde`, `serde_json` for the state file, file watching via `FSEvents` FFI | |
+| Tabs | `ctx view as json`, one process for each account shown; its lines are read with types of our own | a documented format with a version; nothing of ctx's code or repository is needed to build |
+| Config | `ctx list settings as json`; `toml` for theme files, `serde_json` for the state file, file watching via `FSEvents` FFI | |
 | Bundling | small `xtask` that builds the `.app`, signs (Developer ID, hardened runtime) and notarizes | reproducible in CI |
 
 No cross-platform GUI toolkit, no web view, no async runtime. The app core (`src/app/*.rs`)
@@ -378,7 +378,7 @@ ctx-app/
                   IOSurfaces; soft.rs the software canvas; src/boxes.rs box drawing
   src/model.rs    a tab's screen, scrollback cache and scroll position
   src/selection.rs, src/layout.rs (tiles), src/keys.rs, src/shortcuts.rs, src/links.rs
-  src/client.rs   connection to the ctx server (ctx-protocol)
+  src/client.rs   the `ctx view` programs and what they answer; src/format.rs their lines
   src/headless.rs drawing a tab to a PNG without a window (`CTX --render`)
   bundle/         Info.plist, entitlements, LaunchAgent plist
   xtask/          `cargo xtask bundle`: builds, signs and notarizes CTX.app
@@ -387,41 +387,15 @@ ctx-app/
   tests/          self-test, reference screens (macos/ and linux/), crash test
 ```
 
-## Protocol additions (ctx protocol version 2)
+## Talking to ctx
 
-What the viewer needs from the model, added to `ctx-protocol` and the server:
+The app shows what `ctx view as json` writes and tells it what the person does (ctx's [docs/view.md](https://github.com/Dissipation-AI/ctx/blob/main/docs/view.md)). It knows nothing of the server's socket or protocol.
 
-- Every request from the app carries an id, and its reply the same id (some replies come later
-  than others).
-- `SetLook`: a window's palette, colours and default cursor for a tab.
-- `History`: scrollback lines by number (logical lines; the app wraps them).
-- `SearchTab`: matches in one tab, with positions. `SavedTab`: a closed tab's records, coloured.
-- Screen updates carry: the row's soft-wrap flag, cursor shape and blink, mouse tracking, whether
-  the shell is at its prompt, and the scrollback's line range.
-- `AppInput::Mouse`: mouse events, encoded by the server for the program.
-- `StreamOut::Activity`: another client typed into or read a tab (badges, Activity panel).
-- `WindowRef::New`: `ctx move "<tab>" to new window`.
-- The app is always "you" to the server, whoever launched it; its input and colour requests are
-  never held while a tab's shell starts, and opening a tab from the app answers at once.
-
-## Protocol version 3
-
-- Runs carry the terminal's cell grid (`StyledRun.cells`: byte offset and width per cell; left out
-  for plain one-cell ASCII). Scrollback lines are measured by the server with ghostty-vt's widths.
-- Screen updates carry OSC 8 hyperlinks (`RowUpdate.links`).
-- A cursor move alone is sent as an update (arrow keys move the cursor at once).
-- `Starters`: the first commands run in tabs, with folder, count and when last used.
-- `Processes`: a tab's process tree.
-
-## Protocol version 4
-
-- Screen updates carry `password_input`: the program in front is reading a password.
-- Activity entries carry `typed_hidden`: text was typed but kept out of the log.
-
-## Protocol versions 5 and 6
-
-- 5 (agents): `OpenTab` takes the agent a tab is for; each tab carries its `owner`.
-- 6: the tab list carries `caller`, the agent asking, so an agent's hook reuses only its own tabs.
+- One `ctx view` for your own tabs, and one for each other account whose tabs you may use, which also does what the person's side decides: opening links and files that agents hand over, and checking what another account's server sends.
+- What the app does to tabs are `ctx` sentences. What a person or a program wrote goes in as text, never as words of the sentence.
+- To the server the app is always "you", whoever launched it.
+- When a `ctx view` ends, the app starts another, for up to 10 seconds, and then says that the server is lost. It says so too when there's no ctx, when the ctx is too old for `ctx view`, and when it writes a format the app doesn't know.
+- Each `ctx view` is read as fast as it writes, on a thread of its own, and written to from another, so that neither one ever waits for the other.
 
 ## Acceptance tests
 

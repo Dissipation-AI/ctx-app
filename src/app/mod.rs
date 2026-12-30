@@ -31,8 +31,9 @@ pub mod linux;
 #[cfg(not(target_os = "macos"))]
 pub use linux as plat;
 
-use crate::client::{Client, ConnectError, Event};
+use crate::client::{Client, Event, NoView};
 use crate::config::{self, Loaded};
+use crate::format::{self, *};
 use crate::layout::{Edge, Node, Rect};
 use crate::model::{History, Place, Screen, ViewPos};
 use crate::render::{self, FontCache, Fonts, Surface};
@@ -42,8 +43,6 @@ use crate::state::AppState;
 use crate::text::Row;
 use crate::theme::{self, Theme};
 use chrome::{BarLayout, Hit, Status};
-use ctx_protocol::peer;
-use ctx_protocol::*;
 use plat::Views;
 use servers::ENDED;
 use std::cell::RefCell;
@@ -367,8 +366,10 @@ pub struct App {
     pub servers: servers::Servers,
     pub loaded: Loaded,
     pub config_path: PathBuf,
+    /// When the config file last changed.
+    pub config_changed: Option<std::time::SystemTime>,
     pub themes_dir: PathBuf,
-    /// Every tab in your windows, agents' too: theirs numbered by place id ([`peer::place`]).
+    /// Every tab in your windows, agents' too: theirs numbered by place id ([`format::place`]).
     pub list: TabList,
     pub wins: BTreeMap<u64, Win>,
     pub views: HashMap<u64, TabView>,
@@ -450,18 +451,18 @@ pub fn run() {
 
 /// Called once the platform has finished launching.
 pub fn launched() {
-    let paths = crate::client::paths();
-    let loaded = config::load(&paths.config);
-    let themes_dir = paths.config.parent().map(|p| p.join("themes")).unwrap_or_default();
-    let state_path = crate::state::path(&paths.data);
+    let loaded = config::load();
+    let themes_dir = loaded.file.parent().map(|p| p.join("themes")).unwrap_or_default();
+    let state_path = crate::state::path(&crate::client::data());
     let state = AppState::load(&state_path);
     let (bindings, problems) = crate::shortcuts::bindings(&loaded.app.keys);
     let app = App {
         client: None,
         events: None,
         servers: Default::default(),
+        config_changed: config::changed(&loaded.file),
+        config_path: loaded.file.clone(),
         loaded,
-        config_path: paths.config.clone(),
         themes_dir,
         list: TabList { windows: Vec::new() },
         wins: BTreeMap::new(),
@@ -532,22 +533,22 @@ pub fn launched() {
     updates::start();
 }
 
-/// Connect to the server (starting it if needed) and subscribe. Starting the server and
-/// waiting for it happens off the main thread, so windows keep drawing meanwhile.
+/// Show your tabs, starting the server if it isn't running. All of the waiting happens off the
+/// main thread, so windows keep drawing meanwhile.
 pub fn connect() {
-    match Client::connect(plat::wake) {
-        Err(ConnectError::NoServer(_)) => {
-            std::thread::spawn(|| {
+    std::thread::spawn(|| {
+        let r = match Client::open(None, plat::wake) {
+            Err(NoView::NotRunning(_)) => {
                 plat::install::start_server();
-                crate::client::wait_for_server(Duration::from_secs(8));
-                plat::post_from_any_thread(Box::new(|| connected(Client::connect(plat::wake))));
-            });
-        }
-        other => connected(other),
-    }
+                Client::open_within(Duration::from_secs(8), plat::wake)
+            }
+            r => r,
+        };
+        plat::post_from_any_thread(Box::new(|| connected(r)));
+    });
 }
 
-fn connected(result: Result<(Client, Receiver<Event>), ConnectError>) {
+fn connected(result: Result<(Client, Receiver<Event>), NoView>) {
     match result {
         Ok((client, events)) => {
             with_app(|app| {
@@ -564,12 +565,12 @@ fn connected(result: Result<(Client, Receiver<Event>), ConnectError>) {
                     v.look = None;
                     v.drawn.clear();
                 }
-                // Subscribing with nothing still sends the tab list.
-                app.tell(Request::Subscribe { tabs: Vec::new() });
                 app.offer_reopen_later = true;
+                // What came before there was anywhere to put it.
+                plat::wake();
             });
         }
-        Err(ConnectError::Mismatch(msg)) => {
+        Err(NoView::OlderServer(msg)) => {
             with_app(|app| {
                 app.banner(msg, &["Restart Server"], true, |app, b| {
                     if b == Some(0) {
@@ -578,9 +579,13 @@ fn connected(result: Result<(Client, Receiver<Event>), ConnectError>) {
                 })
             });
         }
-        Err(ConnectError::NoServer(msg)) => {
+        Err(why) => {
+            let msg = match why {
+                NoView::Denied => "The operating system doesn't let CTX reach the ctx server.".into(),
+                NoView::NotRunning(m) | NoView::OlderServer(m) | NoView::Failed(m) => m,
+            };
             with_app(|app| {
-                app.banner(format!("CTX can't reach the ctx server: {msg}"), &["Try Again"], true, |_, b| {
+                app.banner(msg, &["Try Again"], true, |_, b| {
                     if b == Some(0) {
                         later(|_| connect());
                     }
@@ -745,15 +750,13 @@ impl App {
         }
         for e in events {
             match e {
-                Event::Stream(StreamOut::TabsChanged(list)) => self.own_tabs(list),
-                Event::Stream(s) => self.on_stream(s),
+                Event::News(News::TabsChanged(list)) => self.own_tabs(list),
+                Event::News(s) => self.on_stream(s),
                 Event::Reply(id, r) => {
                     if let Some(cb) = self.callbacks.remove(&(0, id)) {
                         cb(self, r);
                     }
                 }
-                // Your own programs open things themselves.
-                Event::Hand(..) => {}
                 Event::Disconnected(why) => self.disconnected(why),
             }
         }
@@ -765,6 +768,7 @@ impl App {
         self.client = None;
         self.events = None;
         self.callbacks.retain(|(server, _), _| *server != 0);
+        self.scan_lost();
         if self.quitting || self.reconnecting {
             return;
         }
@@ -772,11 +776,9 @@ impl App {
         // launchd/systemd restarts the server (or `ctx restart server` is in progress): wait for
         // it off the main thread, so the windows keep drawing.
         std::thread::spawn(move || {
-            let back = crate::client::wait_for_server(Duration::from_secs(10));
-            plat::post_from_any_thread(Box::new(move || {
-                if back {
-                    connect();
-                } else {
+            let r = Client::open_within(Duration::from_secs(10), plat::wake);
+            plat::post_from_any_thread(Box::new(move || match r {
+                Err(NoView::NotRunning(_)) => {
                     with_app(|app| {
                         app.reconnecting = false;
                         app.banner(format!("Lost the ctx server: {why}"), &["Reconnect"], true, |_, b| {
@@ -786,24 +788,25 @@ impl App {
                         });
                     });
                 }
+                r => {
+                    with_app(|app| app.reconnecting = false);
+                    connected(r);
+                }
             }));
         });
     }
 
-    fn on_stream(&mut self, s: StreamOut) {
+    fn on_stream(&mut self, s: News) {
         match s {
-            StreamOut::Screen(u) => self.on_screen(u),
-            StreamOut::Show { tab } => self.show_when_listed(tab, false),
-            StreamOut::Clipboard { text, .. } => {
+            News::Screen(u) => self.on_screen(u),
+            News::Show { tab } => self.show_when_listed(tab, false),
+            News::Clipboard { text } => {
                 // Programs may write the clipboard (OSC 52); reading it is refused by the server.
                 plat::set_clipboard(&text);
             }
-            StreamOut::Activity(entry) => self.on_activity(entry),
-            StreamOut::Ended { .. }
-            | StreamOut::Bytes(_)
-            | StreamOut::Reply { .. }
-            | StreamOut::TabsChanged(_)
-            | StreamOut::Hand { .. } => {}
+            News::Activity(entry) => self.on_activity(entry),
+            // `drain_events` takes these.
+            News::TabsChanged(_) => {}
         }
         self.update_secure_input();
     }
@@ -1086,8 +1089,8 @@ impl App {
         for (t, text) in std::mem::take(&mut self.type_when_listed) {
             match self.tab_info(t) {
                 Some(info) if info.shell_integration || info.state == "idle" => {
-                    let r = Request::Type { tab: TabRef::Number(t), text: text.clone(), then_press: None };
-                    self.request(&format!("ctx type into tab {t}"), r, |_, _| {});
+                    let r = Request::Type { tab: t, text: text.clone() };
+                    self.request(r, |_, _| {});
                 }
                 Some(_) => self.type_when_listed.push((t, text)),
                 None => {}
@@ -1279,7 +1282,7 @@ impl App {
     }
 
     pub fn new_window(&mut self, folder: Option<String>) {
-        self.request("ctx open window", Request::OpenWindow { folder, name: None }, |app, r| match r {
+        self.request(Request::OpenWindow { folder }, |app, r| match r {
             Response::Ok(Output::Opened(o)) => {
                 app.want_shown.insert(o.window);
                 if app.window_info(o.window).is_some() {
@@ -1308,7 +1311,7 @@ impl App {
     }
 
     fn pending_select(&mut self, w: u64, tab: u64) {
-        if peer::split(tab).0.is_some() {
+        if format::split(tab).0.is_some() {
             // An agent's server doesn't know which of your windows it's in.
             return self.show_when_listed(tab, true);
         }
@@ -1332,7 +1335,7 @@ impl App {
 
     /// The agent's tab opens in tab N's place, and tab N closes if it's idle.
     pub fn switch_tab(&mut self, tab: u64, agent: String) {
-        let (theirs, n) = peer::split(tab);
+        let (theirs, n) = format::split(tab);
         if theirs.is_some() {
             // An agent's tab goes on; the other agent's opens beside it.
             return self.run_switch(vec!["switch".into(), "to".into(), "agent".into(), agent], Some(tab));
@@ -1355,7 +1358,7 @@ impl App {
 
     /// `ctx reopen tabs from last session`, then show the windows it filled.
     pub fn reopen_session(&mut self) {
-        self.request("ctx reopen tabs from last session", Request::ReopenLastSession, |app, r| match r {
+        self.request(Request::ReopenLastSession, |app, r| match r {
             Response::Ok(Output::Done(d)) => {
                 // New windows show themselves as they're listed; say so only when nothing came back.
                 if !d.message.starts_with("Reopened") {
@@ -1371,8 +1374,8 @@ impl App {
     /// prompt once its shell is ready (the + menu's starters).
     pub fn new_tab_with(&mut self, w: u64, folder: Option<String>, command: Option<String>) {
         let folder = folder.or_else(|| self.focused_tab(w).and_then(|t| self.tab_info(t)).map(|t| t.folder.clone()));
-        let r = Request::OpenTab { window: Some(WindowRef::Number(w)), folder, name: None, like: None, under: None };
-        self.request("ctx open tab", r, move |app, r| match r {
+        let r = Request::OpenTab { window: w, folder };
+        self.request(r, move |app, r| match r {
             Response::Ok(Output::Opened(o)) => {
                 if let Some(t) = o.tab {
                     app.pending_select(o.window, t);
@@ -1394,8 +1397,8 @@ impl App {
         if self.tab_info(tab).is_some_and(|t| t.state == ENDED) {
             return self.forget_ended(tab);
         }
-        let r = Request::CloseTab { tab: TabRef::Number(tab), without_asking };
-        self.request(&format!("ctx close tab {tab}"), r, move |app, r| {
+        let r = Request::CloseTab { tab, without_asking };
+        self.request(r, move |app, r| {
             if let Response::Error(e) = r {
                 if e.error == ErrorKind::NeedsConfirmation && !without_asking {
                     app.ask("Close this tab?", &e.message, "Close", "Cancel", move |app, yes| {
@@ -1444,8 +1447,8 @@ impl App {
         for t in theirs {
             self.close_tab(t, true);
         }
-        let r = Request::CloseWindow { window: WindowRef::Number(w), without_asking };
-        self.request(&format!("ctx close window {w}"), r, move |app, r| {
+        let r = Request::CloseWindow { window: w, without_asking };
+        self.request(r, move |app, r| {
             if let Response::Error(e) = r {
                 if e.error == ErrorKind::NeedsConfirmation && !without_asking {
                     app.ask("Close this window?", &e.message, "Close", "Cancel", move |app, yes| {
@@ -1466,16 +1469,11 @@ impl App {
     }
 
     pub fn move_tab(&mut self, tab: u64, to: WindowRef, position: Option<u32>) {
-        let sentence = match &to {
-            WindowRef::Number(n) => format!("ctx move tab {tab} to window {n}"),
-            WindowRef::Name(n) => format!("ctx move tab {tab} to window \"{n}\""),
-            WindowRef::New => format!("ctx move tab {tab} to new window"),
-        };
         if matches!(to, WindowRef::New) {
             // The new window appears in the next tab list; show it.
             self.drop_at.get_or_insert((tab, f64::NAN, f64::NAN));
         }
-        self.request(&sentence, Request::Move { tab: TabRef::Number(tab), to, position }, |app, r| {
+        self.request(Request::Move { tab, to, position }, |app, r| {
             if let Response::Error(e) = r {
                 app.drop_at = None;
                 app.error(&e.message);
@@ -1484,7 +1482,7 @@ impl App {
     }
 
     pub fn reopen_last(&mut self) {
-        self.request("ctx list closed tabs", Request::ListClosedTabs { limit: 1 }, |app, r| match r {
+        self.request(Request::ListClosedTabs { limit: 1 }, |app, r| match r {
             Response::Ok(Output::ClosedTabs(c)) => match c.tabs.first() {
                 Some(t) => app.reopen(t.number),
                 None => app.error("No closed tabs are saved."),
@@ -1509,7 +1507,7 @@ impl App {
     }
 
     pub fn reopen(&mut self, tab: u64) {
-        self.request(&format!("ctx reopen tab {tab}"), Request::Reopen { tab }, |app, r| match r {
+        self.request(Request::Reopen { tab }, |app, r| match r {
             Response::Ok(Output::Opened(o)) => {
                 if let Some(t) = o.tab {
                     app.want_shown.insert(o.window);
@@ -1522,8 +1520,8 @@ impl App {
     }
 
     pub fn rename_tab(&mut self, tab: u64, to: String) {
-        let r = Request::RenameTab { tab: TabRef::Number(tab), to: to.clone() };
-        self.request(&format!("ctx rename tab {tab} to \"{to}\""), r, |app, r| {
+        let r = Request::RenameTab { tab, to: to.clone() };
+        self.request(r, |app, r| {
             if let Response::Error(e) = r {
                 app.error(&e.message);
             }
@@ -1534,7 +1532,7 @@ impl App {
     /// what `ctx restart server without asking` does. Then connect.
     pub fn restart_server(&mut self) {
         std::thread::spawn(|| {
-            let r = crate::client::restart_mismatched();
+            let r = crate::client::restart_server();
             plat::post_from_any_thread(Box::new(move || match r {
                 Ok(()) => connect(),
                 Err(e) => {
@@ -1776,8 +1774,8 @@ impl App {
                 }
             }
             self.subscribed = tabs.clone();
-            tabs.retain(|t| peer::split(*t).0.is_none());
-            self.tell(Request::Subscribe { tabs });
+            tabs.retain(|t| format::split(*t).0.is_none());
+            self.tell(Request::Watch { tabs });
         }
     }
 
@@ -1996,7 +1994,6 @@ mod tests {
             state: "idle".into(),
             running: None,
             pid: None,
-            started: None,
             unread_lines: 0,
             columns: 80,
             rows: 24,

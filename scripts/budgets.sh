@@ -9,8 +9,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 if [ "$(uname)" = Darwin ]; then def_app=$here/target/CTX.app/Contents/MacOS/CTX; else def_app=$here/target/release/CTX; fi
 app=${1:-$def_app}
 ww=${2:-900}; wh=${3:-600}
-ctx=${CTX_BIN:-$here/../ctx/target/release/ctx}
-[ -x "$ctx" ] || ctx=$here/../ctx/target/debug/ctx
+ctx=${CTX_BIN:-$(command -v ctx)}
 CTX_HOME=$(mktemp -d /tmp/ctx-app-budget.XXXXXX)
 export CTX_HOME
 mkdir -p "$CTX_HOME/home"

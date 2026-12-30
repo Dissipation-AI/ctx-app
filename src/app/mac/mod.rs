@@ -30,6 +30,14 @@ pub const NATIVE_DIALOGS: bool = true;
 /// ⌘-click opens a link, as in Terminal.app.
 pub const LINK_MODIFIER: u64 = keys::COMMAND;
 
+/// `CTX_APP_HIDDEN=1`, for tests on a Mac someone is using: the windows are drawn but never shown,
+/// the app never comes to the front, and the clipboard and Secure Keyboard Entry are its own.
+fn hidden() -> bool {
+    static HIDDEN: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("CTX_APP_HIDDEN").is_some());
+    *HIDDEN
+}
+
 fn mtm() -> MainThreadMarker {
     MainThreadMarker::new().expect("main thread")
 }
@@ -121,7 +129,11 @@ pub fn run() {
     );
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&off) };
     let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    app.setActivationPolicy(if hidden() {
+        NSApplicationActivationPolicy::Prohibited
+    } else {
+        NSApplicationActivationPolicy::Regular
+    });
     let d = AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*d)));
     // The delegate answers the New CTX Window / New CTX Tab services (Info.plist's NSServices),
@@ -144,6 +156,9 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _n: &NSNotification) {
             super::launched();
+            if hidden() {
+                return;
+            }
             #[allow(deprecated)]
             NSApplication::sharedApplication(self.mtm()).activateIgnoringOtherApps(true);
         }
@@ -353,6 +368,9 @@ unsafe extern "C" {
 /// Secure Keyboard Entry: while on, event taps in other processes don't get keystrokes. Calls
 /// are counted by the system, so `on` must alternate.
 pub fn set_secure_input(on: bool) {
+    if hidden() {
+        return OWN_SECURE_INPUT.set(on);
+    }
     // SAFETY: plain Carbon calls with no arguments.
     unsafe {
         if on {
@@ -365,19 +383,31 @@ pub fn set_secure_input(on: bool) {
 
 /// Whether any process has Secure Keyboard Entry on.
 pub fn secure_input_enabled() -> bool {
+    if hidden() {
+        return OWN_SECURE_INPUT.get();
+    }
     // SAFETY: a plain Carbon query.
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
+thread_local! {
+    /// What a hidden app has instead of the Mac's.
+    static OWN_SECURE_INPUT: Cell<bool> = const { Cell::new(false) };
+    static OWN_CLIPBOARD: Retained<NSPasteboard> = NSPasteboard::pasteboardWithUniqueName();
+}
+
+fn clipboard() -> Retained<NSPasteboard> {
+    if hidden() { OWN_CLIPBOARD.with(Clone::clone) } else { NSPasteboard::generalPasteboard() }
+}
+
 pub fn set_clipboard(text: &str) {
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = clipboard();
     pb.clearContents();
     pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
 }
 
 pub fn get_clipboard() -> Option<String> {
-    let pb = NSPasteboard::generalPasteboard();
-    pb.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string())
+    clipboard().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string())
 }
 
 pub fn open_url(url: &str) {
@@ -584,6 +614,9 @@ pub fn content_size(v: &Views) -> (f64, f64) {
 }
 
 pub fn show_window(v: &Views, activate: bool) {
+    if hidden() {
+        return;
+    }
     v.window.makeKeyAndOrderFront(None);
     if activate {
         #[allow(deprecated)]
@@ -593,7 +626,9 @@ pub fn show_window(v: &Views, activate: bool) {
 
 /// Bring a window forward without taking keyboard focus from another app (`ctx show`).
 pub fn order_front_without_focus(v: &Views) {
-    v.window.orderFrontRegardless();
+    if !hidden() {
+        v.window.orderFrontRegardless();
+    }
 }
 
 pub fn close_window(v: &Views) {
@@ -852,7 +887,7 @@ pub fn rebuild_window_menu(app: &App) {
             }
             i -= 1;
         }
-        let hidden: Vec<&ctx_protocol::WindowInfo> =
+        let hidden: Vec<&crate::format::WindowInfo> =
             app.list.windows.iter().filter(|w| !app.wins.contains_key(&w.number)).collect();
         if !hidden.is_empty() {
             let sep = NSMenuItem::separatorItem(mtm);

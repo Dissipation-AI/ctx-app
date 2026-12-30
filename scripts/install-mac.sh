@@ -15,7 +15,7 @@
 # Stopping the server ends the shells in every open tab (their output is kept, and the tabs can
 # be reopened). The script asks first unless --yes is given.
 #
-# Needs the ctx checkout next to this one (../ctx) and Xcode's command-line tools.
+# The ctx in the app is the installed one, or CTX_BIN. Needs Xcode's command-line tools.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -118,8 +118,7 @@ fi
 if [ $reset_tcc = 1 ]; then
     step "Resetting privacy permissions"
     ids="$app_id ctx-launch"
-    ctx_bin=$(command -v ctx || true)
-    [ -z "$ctx_bin" ] && [ -x "$here/../ctx/target/release/ctx" ] && ctx_bin=$here/../ctx/target/release/ctx
+    ctx_bin=${CTX_BIN:-$(command -v ctx || true)}
     if [ -n "$ctx_bin" ]; then
         launchers=$("$ctx_bin" list launchers as json 2> /dev/null | python3 -c '
 import json, sys

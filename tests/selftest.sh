@@ -1,10 +1,11 @@
 #!/bin/bash
 # Run CTX's self-test against a throwaway ctx server. Usage: tests/selftest.sh [path/to/CTX]
+# CTX_BIN: the ctx to use (default: the installed one). CTX_APP_HIDDEN=1: with no window on screen.
 # On Linux without a display it runs on a virtual one (Xvfb).
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 app=${1:-$here/target/debug/CTX}
-ctx=${CTX_BIN:-$here/../ctx/target/debug/ctx}
+ctx=${CTX_BIN:-$(command -v ctx)}
 CTX_HOME=$(mktemp -d /tmp/ctx-app-selftest.XXXXXX)
 export CTX_HOME
 mkdir -p "$CTX_HOME/home"

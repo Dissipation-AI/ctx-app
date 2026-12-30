@@ -110,7 +110,7 @@ mod tests {
     #[test]
     fn a_programs_own_links_come_first() {
         let mut r = Row::plain("see docs at https://a.example now");
-        r.links = vec![ctx_protocol::LinkSpan { start: 4, end: 8, uri: "https://docs.example/x".into() }];
+        r.links = vec![crate::format::LinkSpan { start: 4, end: 8, uri: "https://docs.example/x".into() }];
         assert_eq!(at(&r, false, 5).map(|l| l.url).as_deref(), Some("https://docs.example/x"));
         assert_eq!(at(&r, false, 14).map(|l| l.url).as_deref(), Some("https://a.example"));
         assert!(at(&r, false, 1).is_none());

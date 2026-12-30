@@ -12,7 +12,7 @@ set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 export CTX_HOME=${CTX_HOME:-/tmp/ctx-dev}
 export DISPLAY=:${CTX_DISPLAY:-99}
-ctx=${CTX_BIN:-$here/../ctx/target/debug/ctx}
+ctx=${CTX_BIN:-$(command -v ctx)}
 app=${CTX_APP:-$here/target/debug/CTX}
 pids=$CTX_HOME/pids
 

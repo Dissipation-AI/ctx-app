@@ -6,13 +6,13 @@ use super::chrome::{self, Hit};
 use super::panels::{self, Kind, PanelHit};
 use super::ui::{self, FieldEvent, FieldKey, MenuAction};
 use super::{App, Dirty, Focus, TabPress, TabSource, plat};
+use crate::format::*;
 use crate::keys::{self, MetaKeys, Press};
 use crate::layout::{self, Edge, Rect};
 use crate::model::{self, History, Place, ViewPos};
 use crate::render;
 use crate::selection::{self, Point, Selection, Unit};
 use crate::shortcuts::Action;
-use ctx_protocol::*;
 use std::time::Instant;
 
 /// Pointer shapes.
@@ -1022,7 +1022,7 @@ impl App {
             let mut from = a;
             while from < end {
                 let count = (end - from).min(10_000) as u32;
-                match self.ask_server("", Request::History { tab, from: Some(from), count }) {
+                match self.ask_server(Request::History { tab, from: Some(from), count }) {
                     Some(Response::Ok(Output::History(h))) if !h.lines.is_empty() => {
                         from = h.from + h.lines.len() as u64;
                         full.insert(h);
@@ -1122,7 +1122,7 @@ impl App {
             self.redraw_dirty();
             return;
         }
-        let r = self.ask_server("", Request::SearchTab { tab, text: text.clone(), limit: 2000 });
+        let r = self.ask_server(Request::SearchTab { tab, text: text.clone(), limit: 2000 });
         let Some(Response::Ok(Output::TabMatches(m))) = r else { return };
         let Some(v) = self.views.get_mut(&tab) else { return };
         // Start at the last match (nearest the bottom), as Terminal.app does.

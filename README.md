@@ -6,22 +6,17 @@ the `ctx` command, and the app shows it at once. See [SPEC.md](SPEC.md).
 
 ## Build and run
 
-Needs a checkout of [ctx](https://github.com/Dissipation-AI/ctx) next to this one (`../ctx`; it
-needs Zig, see its README) and Rust 1.99:
-
-```sh
-git clone https://github.com/Dissipation-AI/ctx.git ../ctx
-```
+Needs Rust 1.99 and an installed [ctx](https://github.com/Dissipation-AI/ctx), or one named by `CTX_BIN`:
 
 ```sh
 cargo build --release          # target/release/CTX (run it directly while developing)
-cargo xtask bundle             # target/CTX.app with ctx and ctx-launch inside, signed ad hoc
+cargo xtask bundle             # target/CTX.app with that ctx and its ctx-launch inside, signed ad hoc
 CTX_SIGN_IDENTITY="Developer ID Application: …" CTX_NOTARY_PROFILE=<notarytool profile> cargo xtask bundle
 ```
 
-A development build finds `ctx` next to it (`../ctx/target/…`) and starts the server through
-launchd the same way the command line does. The bundled app registers the server with
-`SMAppService` and offers to link `ctx` into your PATH the first time it runs.
+The app runs `ctx view as json`, which writes what the tabs show as lines of JSON and reads what you do ([the format](https://github.com/Dissipation-AI/ctx/blob/main/docs/view.md)). It uses none of ctx's code, so the two needn't be of one version, only agree on the format's number. CTX says so when there's no ctx, or when its format isn't one it knows.
+
+The bundled app uses the ctx inside it. It registers the server with `SMAppService` and offers to link `ctx` into your PATH the first time it runs. A development build has ctx start the server.
 
 To update an installed CTX.app, together with `ctx` and the root helper, to the newest versions that
 passed CI:
@@ -87,11 +82,13 @@ Ctrl+Shift where macOS uses ⌘.
 ## Tests
 
 ```sh
-cargo test                     # unit tests and reference screens (needs ../ctx built)
+cargo test                     # unit tests and reference screens (needs ctx, as above)
 tests/selftest.sh              # the app drives itself with real events (Xvfb on Linux)
 tests/crash.sh                 # kill -9 and relaunch restores windows, tabs and scrollback
 scripts/budgets.sh             # memory: 3 windows, 15 tabs, top running
 ```
+
+`CTX_APP_HIDDEN=1` runs any of them on a Mac someone is using: the windows are drawn but never shown, and the app has its own clipboard and never comes to the front.
 
 `CTX_APP_DUMP=<folder>` saves every window's pixels (and tab bar) as PNGs after each draw.
 `CTX_APP_INSPECT=<file>` writes the app's state as JSON after each draw. `CTX --render <tab> out.png`

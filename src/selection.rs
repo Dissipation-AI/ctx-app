@@ -159,7 +159,7 @@ fn word_end(src: &dyn Source, at: Point) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctx_protocol::{CellStyle, StyledRun};
+    use crate::format::{CellStyle, StyledRun};
 
     struct Rows(Vec<Row>);
 

@@ -19,6 +19,7 @@ def table(paths):
         ("run", lambda r: r["name"]),
         ("app", lambda r: f"{r['app_mb']:.0f}"),
         ("server", lambda r: f"{r['server_mb']:.1f}" if r["server_mb"] else "-"),
+        ("ctx view", lambda r: f"{r.get('views_mb', 0):.1f}"),
         ("launchers", lambda r: f"{r['launchers_mb']:.1f} ({len(r['launchers'])}x {r['launchers'][0] if r['launchers'] else '-'})"),
         ("helpers", lambda r: f"{sum(h[1] for h in r['helpers']):.1f}"),
         ("WS share", lambda r: f"{r['ws_share_mb']:+.0f}"),
@@ -61,12 +62,14 @@ def one(out, name, with_path, app, server, ws_pre, ws_with, ws_after, xpc, windo
     workload = [w for s in shells for w in tree(s)]
     mb = lambda p: procs[p]["mb"] if p in procs else 0.0
     helpers = [(procs[p]["cmd"], mb(p)) for p in map(int, xpc.split()) if p in procs]
+    views = [p for p in kids(app) if " view " in procs[p]["cmd"]] if server else []
     ws = lambda s: [float(x) for x in s.split()]
     pre, with_, after = ws(ws_pre), ws(ws_with), ws(ws_after)
     r = {
         "name": name,
         "app_mb": mb(app),
         "server_mb": mb(server) if server else 0.0,
+        "views_mb": sum(mb(v) for v in views),
         "launchers": [procs[l]["cmd"].split()[0] for l in launchers],
         "launchers_mb": sum(mb(l) for l in launchers),
         "shells_mb": sum(mb(s) for s in shells),
@@ -79,7 +82,7 @@ def one(out, name, with_path, app, server, ws_pre, ws_with, ws_after, xpc, windo
         "window": window,
     }
     r["total_mb"] = (
-        r["app_mb"] + r["server_mb"] + r["launchers_mb"] + sum(h[1] for h in helpers) + max(r["ws_share_mb"], 0)
+        r["app_mb"] + r["server_mb"] + r["views_mb"] + r["launchers_mb"] + sum(h[1] for h in helpers) + max(r["ws_share_mb"], 0)
     )
     json.dump(r, open(out, "w"), indent=1)
     table([out])

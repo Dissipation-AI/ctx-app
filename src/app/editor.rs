@@ -6,8 +6,8 @@
 //! instructions (they still edit correctly; only the caret may sit half a cell off after one).
 
 use super::ui::FieldKey;
+use crate::format::{CellStyle, StyledRun};
 use crate::text::Row;
-use ctx_protocol::{CellStyle, StyledRun};
 
 pub struct Editor {
     pub agent: String,

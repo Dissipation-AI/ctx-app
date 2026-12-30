@@ -4,7 +4,7 @@
 //! it lines up exactly as the emulator laid it out. Only text the app makes itself (input-method
 //! text, panels) is measured with Unicode tables.
 
-use ctx_protocol::{CellStyle, StyledRun};
+use crate::format::{CellStyle, StyledRun};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -19,7 +19,7 @@ pub struct Row {
     /// An event line drawn by ctx.
     pub event: bool,
     /// Hyperlinks a program made (OSC 8): column spans and what they open.
-    pub links: Vec<ctx_protocol::LinkSpan>,
+    pub links: Vec<crate::format::LinkSpan>,
 }
 
 /// One grapheme placed on the grid.

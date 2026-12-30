@@ -17,8 +17,7 @@
 #                            (default: claude --continue --fork-session)
 #   MEMBENCH_AGY             the 4th tab's command (default: agy --sandbox --continue, or Claude)
 #   MEMBENCH_CTX_APP         CTX binary (default /Applications/CTX.app/Contents/MacOS/CTX)
-#   MEMBENCH_CTX_BIN         ctx for the private server; must speak the same protocol as the app
-#                            (default ../ctx/target/release/ctx)
+#   MEMBENCH_CTX_BIN         ctx for the private server and the app (default: the installed one)
 #   MEMBENCH_SIZE            window size in points (default "1496 938")
 #   MEMBENCH_SETTLE          seconds between starting and measuring (default 50)
 #   MEMBENCH_OUT             results folder (default target/membench)
@@ -149,10 +148,10 @@ start_terminal() {
 }
 
 start_ctx() {
-    ctx=${MEMBENCH_CTX_BIN:-$repo/../ctx/target/release/ctx}
+    ctx=${MEMBENCH_CTX_BIN:-$(command -v ctx)}
     local ctx_app=${MEMBENCH_CTX_APP:-/Applications/CTX.app/Contents/MacOS/CTX}
     [ -x "$ctx" ] || die "no ctx at $ctx (set MEMBENCH_CTX_BIN)"
-    [ -x "$(dirname "$ctx")/ctx-launch" ] || die "no ctx-launch next to $ctx (cargo build --release --bins in ../ctx)"
+    [ -x "$(dirname "$ctx")/ctx-launch" ] || die "no ctx-launch next to $ctx"
     export CTX_HOME=$out/ctx-home
     mkdir -p "$CTX_HOME/data"
     "$ctx" server > "$CTX_HOME/server.log" 2>&1 &
@@ -172,7 +171,7 @@ start_ctx() {
     cat > "$CTX_HOME/data/app-state.json" << JSON
 {"windows": {"1": {"frame": [100, 100, $W, $H], "selected": ${#tabs[@]}}}, "set_up": true}
 JSON
-    "$ctx_app" > "$CTX_HOME/app.log" 2>&1 &
+    CTX_BIN=$ctx "$ctx_app" > "$CTX_HOME/app.log" 2>&1 &
     app=$!
     disown "$app"
 }

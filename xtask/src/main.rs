@@ -1,6 +1,6 @@
-//! `cargo xtask bundle` builds `CTX.app`: the app, the `ctx` server/CLI and `ctx-launch` (from
-//! `../ctx`), the LaunchAgent plist and the icon. Signs it
-//! with `CTX_SIGN_IDENTITY` (Developer ID, hardened runtime) or ad hoc, and notarizes when
+//! `cargo xtask bundle` builds `CTX.app`: the app, the `ctx` server/CLI and `ctx-launch` beside it
+//! (built already: the `ctx` that `CTX_BIN` names, or the installed one), the LaunchAgent plist and
+//! the icon. Signs it with `CTX_SIGN_IDENTITY` (Developer ID, hardened runtime) or ad hoc, and notarizes when
 //! `CTX_NOTARY_PROFILE` names a `notarytool` keychain profile. No Xcode project.
 
 use std::path::{Path, PathBuf};
@@ -45,13 +45,36 @@ fn copy(src: &Path, dst: &Path) -> Result<(), String> {
     std::fs::copy(src, dst).map(|_| ()).map_err(|e| format!("copy {} → {}: {e}", src.display(), dst.display()))
 }
 
+/// The `ctx` to put in the app.
+fn ctx() -> Result<PathBuf, String> {
+    let named = std::env::var_os("CTX_BIN").filter(|p| !p.is_empty()).map(PathBuf::from);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    // `ctx update` of a ctx from before 2026-12-30 doesn't say where the ctx it just fetched is,
+    // and builds it after this. (To go once nobody updates from one that old.)
+    let fetched = std::env::var_os("CTX_UPDATE_SRC").filter(|_| named.is_none()).map(|s| PathBuf::from(s).join("ctx"));
+    let ctx = match (named, fetched) {
+        (Some(p), _) => p,
+        (_, Some(src)) => cargo_build(&src, true, &["ctx", "ctx-launch"])?.join("ctx"),
+        _ => std::env::split_paths(&path)
+            .map(|d| d.join("ctx"))
+            .find(|p| p.is_file())
+            .ok_or("CTX.app has ctx inside it, and there's none on the PATH. Name one with CTX_BIN.")?,
+    };
+    // An installed ctx may be a link; ctx-launch is beside the real one.
+    let ctx = ctx.canonicalize().map_err(|e| format!("{}: {e}", ctx.display()))?;
+    if !ctx.with_file_name("ctx-launch").is_file() {
+        return Err(format!("there's no ctx-launch beside {}", ctx.display()));
+    }
+    Ok(ctx)
+}
+
 fn bundle(debug: bool) -> Result<(), String> {
     let root = root();
     let release = !debug;
     let version = env!("CARGO_PKG_VERSION");
     let app_out = cargo_build(&root, release, &["CTX"])?;
-    let ctx_dir = root.join("../ctx");
-    let ctx_out = cargo_build(&ctx_dir, release, &["ctx", "ctx-launch"])?;
+    let ctx = ctx()?;
+    eprintln!("  with {}", ctx.display());
 
     let app = root.join("target/CTX.app");
     let _ = std::fs::remove_dir_all(&app);
@@ -60,8 +83,8 @@ fn bundle(debug: bool) -> Result<(), String> {
         std::fs::create_dir_all(contents.join(d)).map_err(|e| e.to_string())?;
     }
     copy(&app_out.join("CTX"), &contents.join("MacOS/CTX"))?;
-    copy(&ctx_out.join("ctx"), &contents.join("Resources/bin/ctx"))?;
-    copy(&ctx_out.join("ctx-launch"), &contents.join("Resources/bin/ctx-launch"))?;
+    copy(&ctx, &contents.join("Resources/bin/ctx"))?;
+    copy(&ctx.with_file_name("ctx-launch"), &contents.join("Resources/bin/ctx-launch"))?;
     let plist = std::fs::read_to_string(root.join("bundle/Info.plist")).map_err(|e| e.to_string())?;
     std::fs::write(contents.join("Info.plist"), plist.replace("@VERSION@", version)).map_err(|e| e.to_string())?;
     copy(&root.join("bundle/com.ctx.server.plist"), &contents.join("Library/LaunchAgents/com.ctx.server.plist"))?;

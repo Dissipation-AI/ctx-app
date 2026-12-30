@@ -14,7 +14,7 @@ const COMMAND: &str = "sudo ctx update";
 
 pub fn start() {
     // Only the installed app, not a development build, a trial server or a test.
-    if plat::install::bundle().is_none() || ctx_protocol::config::Paths::is_custom() {
+    if plat::install::bundle().is_none() || crate::client::is_trial() {
         return;
     }
     let _ = std::thread::Builder::new().name("updates".into()).spawn(|| {
